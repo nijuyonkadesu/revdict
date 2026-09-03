@@ -7,6 +7,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -611,6 +612,8 @@ def run_server() -> None:
             os.close(inherited_start_lock)
         return
     server = None
+    http_server = None
+    http_thread = None
     owns_socket = False
     try:
         try:
@@ -624,6 +627,8 @@ def run_server() -> None:
         def _exit_on_signal(signum, frame):
             if server is not None:
                 server.close()
+            if http_server is not None and http_thread is not None and http_thread.is_alive():
+                http_server.shutdown()
             raise SystemExit(0)
 
         signal.signal(signal.SIGTERM, _exit_on_signal)
@@ -646,12 +651,26 @@ def run_server() -> None:
         ensure_schema_v3(INDEX_DIR)
 
         from revdict import search as search_mod
+        from revdict import http_api
+
         search_state = search_mod._load_state()
         _autocomplete_words = search_state["headwords"]
         _autocomplete_by_length: dict[int, list[str]] = {}
         for word in _autocomplete_words:
             _autocomplete_by_length.setdefault(len(word), []).append(word)
         _autocomplete_frequency = search_state["literary_frequency"]
+        search_lock = threading.Lock()
+
+        http_host, http_port = http_api.http_bind_from_env()
+        http_service = http_api.QueryService(search_mod.search, search_lock)
+        # Bind TCP before publishing daemon readiness. If this fails, the
+        # existing startup coordinator observes a real child failure rather
+        # than adopting a daemon whose advertised API is unavailable.
+        http_server = http_api.create_http_server(
+            http_host,
+            http_port,
+            http_service,
+        )
 
         DAEMON_SOCKET_PATH.parent.mkdir(parents=True, exist_ok=True)
 
@@ -668,10 +687,19 @@ def run_server() -> None:
 
         owns_socket = True
         server.listen(5)
+        http_thread = threading.Thread(
+            target=http_server.serve_forever,
+            kwargs={"poll_interval": 0.1},
+            name="revdict-http",
+        )
+        http_thread.start()
         DAEMON_PID_PATH.write_text(str(os.getpid()))
         _write_daemon_record(lock_descriptor, "ready")
 
-        print(f"revdict daemon listening on {DAEMON_SOCKET_PATH} (pid {os.getpid()})")
+        print(
+            f"revdict daemon listening on {DAEMON_SOCKET_PATH} and "
+            f"http://{http_host}:{http_port} (pid {os.getpid()})"
+        )
 
         while True:
             conn, _ = server.accept()
@@ -704,18 +732,26 @@ def run_server() -> None:
                         def emit(event: dict) -> None:
                             conn.sendall((json.dumps(event) + "\n").encode("utf-8"))
 
-                        _handle_progress_request(request_text, search_mod.search, emit)
+                        with search_lock:
+                            _handle_progress_request(request_text, search_mod.search, emit)
                     else:
-                        response_text = _handle_request(request_text, search_mod.search)
+                        with search_lock:
+                            response_text = _handle_request(request_text, search_mod.search)
                         conn.sendall(response_text.encode("utf-8"))
             except Exception as error:
                 print(f"revdict daemon: error handling a request: {error}")
     finally:
+        if http_server is not None:
+            if http_thread is not None and http_thread.is_alive():
+                http_server.shutdown()
+            http_server.server_close()
+        if http_thread is not None:
+            http_thread.join()
+        if server is not None:
+            server.close()
         search_module = locals().get("search_mod")
         if search_module is not None:
             search_module.close_state()
-        if server is not None:
-            server.close()
         if owns_socket:
             try:
                 DAEMON_SOCKET_PATH.unlink()

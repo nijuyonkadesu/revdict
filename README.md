@@ -263,6 +263,47 @@ revdict daemon status   # is it running?
 revdict daemon stop     # stop it (e.g. before rebuilding the index)
 ```
 
+### HTTP search API
+
+The same daemon also serves `GET /v1/query` on `0.0.0.0:8787` by default.
+The `q` parameter accepts everything supported by the search bar: ordinary
+words and reverse-dictionary descriptions as well as wildcard, anagram,
+letter-set, acronym-expansion, phrase-token, and combined queries. Exact
+headword lookups return the first indexed sense; every other mode returns ten
+candidates by default.
+
+```bash
+# Exact dictionary lookup
+curl --get 'http://127.0.0.1:8787/v1/query' \
+  --data-urlencode 'q=telescope'
+
+# Reverse lookup with a result-count override
+curl --get 'http://127.0.0.1:8787/v1/query' \
+  --data-urlencode 'q=an instrument for viewing distant objects' \
+  --data-urlencode 'limit=20'
+
+# Search syntax and filters use the same engine as the terminal UI
+curl --get 'http://127.0.0.1:8787/v1/query' \
+  --data-urlencode 'q=bl*:snow' \
+  --data-urlencode 'category=noun' \
+  --data-urlencode 'syllables=2' \
+  --data-urlencode 'sort=most_common'
+```
+
+`limit` accepts 1 through 100. The optional filters are `sort`, `category`,
+`syllables`, `primary_vowel`, `rhymes_with`, `sounds_like`, and `meter`; their
+values are identical to the corresponding CLI/search-bar controls. Responses
+are UTF-8 JSON with a stable `api_version`, the original and resolved query,
+the lookup `mode`, result count, correction information, and normalized result
+records. Request failures use an `error` object and an appropriate 4xx or 5xx
+HTTP status.
+
+Set `REVDICT_HTTP_HOST` and `REVDICT_HTTP_PORT` in the daemon's environment to
+change the listener, stopping the existing daemon before restarting it. The
+HTTP listener has no authentication or TLS. Binding to the default `0.0.0.0`
+makes it available to hosts that can reach this machine, so use a firewall or
+bind it to `127.0.0.1` on an untrusted network.
+
 If you rebuild the index while a daemon is running, it keeps serving the old
 data until you stop it — `build-index` will remind you if this applies.
 
