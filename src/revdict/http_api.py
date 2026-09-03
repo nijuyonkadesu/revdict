@@ -1,4 +1,4 @@
-"""Small, dependency-free HTTP adapter for the warm revdict search service."""
+"""Small stdlib HTTP adapter for the warm revdict search service."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from typing import Any, NoReturn, cast
 from urllib.parse import parse_qs, urlsplit
 
 from revdict import category, sort
+from revdict.spelling import SpellingResolver, correction_payload
 
 
 API_VERSION = "v1"
@@ -107,14 +108,28 @@ def _optional_text(
 
 
 def parse_query_parameters(raw_query: str) -> tuple[str, int, dict[str, Any]]:
+    for index, character in enumerate(raw_query):
+        if character == "%" and (
+            index + 2 >= len(raw_query)
+            or any(
+                value not in "0123456789abcdefABCDEF"
+                for value in raw_query[index + 1:index + 3]
+            )
+        ):
+            _reject(
+                "invalid_parameters",
+                "Malformed percent-encoding in query parameters.",
+            )
     try:
         parameters = parse_qs(
             raw_query,
             keep_blank_values=True,
             strict_parsing=True,
+            encoding="utf-8",
+            errors="strict",
             max_num_fields=len(_ALLOWED_PARAMETERS) + 1,
         )
-    except ValueError as error:
+    except (UnicodeDecodeError, ValueError) as error:
         _reject("invalid_parameters", f"Malformed query parameters: {error}")
 
     unknown = sorted(set(parameters) - _ALLOWED_PARAMETERS)
@@ -219,13 +234,25 @@ class QueryService:
         self,
         search_fn: Callable[..., dict[str, Any]],
         search_lock: threading.Lock,
+        spelling_resolver: SpellingResolver | None = None,
     ) -> None:
         self._search_fn = search_fn
         self._search_lock = search_lock
+        self._spelling_resolver = spelling_resolver
 
     def execute(self, query: str, limit: int, options: dict[str, Any]) -> dict[str, Any]:
+        decision = (
+            self._spelling_resolver.resolve(query)
+            if self._spelling_resolver is not None
+            else None
+        )
+        resolved_query = (
+            decision.replacement
+            if decision is not None and decision.replacement is not None
+            else query
+        )
         with self._search_lock:
-            raw = self._search_fn(query, top_n=limit, **options)
+            raw = self._search_fn(resolved_query, top_n=limit, **options)
 
         exact = raw.get("exact_match")
         if exact is not None and exact.get("senses"):
@@ -240,10 +267,10 @@ class QueryService:
         return {
             "api_version": API_VERSION,
             "query": query,
-            "resolved_query": query,
+            "resolved_query": resolved_query,
             "mode": mode,
             "count": len(results),
-            "correction": None,
+            "correction": correction_payload(query, decision),
             "results": results,
         }
 
@@ -313,7 +340,7 @@ class RevdictHTTPRequestHandler(BaseHTTPRequestHandler):
             return
         self._send_json(HTTPStatus.OK, response)
 
-    def _method_not_allowed(self) -> None:
+    def _method_not_allowed(self, *, include_body: bool = True) -> None:
         self.send_response(HTTPStatus.METHOD_NOT_ALLOWED.value)
         self.send_header("Allow", "GET")
         encoded = json.dumps(
@@ -326,18 +353,23 @@ class RevdictHTTPRequestHandler(BaseHTTPRequestHandler):
             separators=(",", ":"),
         ).encode("utf-8")
         self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(encoded)))
+        self.send_header("Content-Length", str(len(encoded) if include_body else 0))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(encoded)
+        if include_body:
+            self.wfile.write(encoded)
 
-    do_HEAD = _method_not_allowed
+    def do_HEAD(self) -> None:
+        self._method_not_allowed(include_body=False)
+
     do_POST = _method_not_allowed
     do_PUT = _method_not_allowed
     do_PATCH = _method_not_allowed
     do_DELETE = _method_not_allowed
     do_OPTIONS = _method_not_allowed
+    do_TRACE = _method_not_allowed
+    do_CONNECT = _method_not_allowed
 
     def log_message(self, _format: str, *_args: Any) -> None:
         # Queries can contain private prose. Do not emit access-log URLs into

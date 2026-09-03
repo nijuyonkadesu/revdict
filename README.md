@@ -298,6 +298,13 @@ the lookup `mode`, result count, correction information, and normalized result
 records. Request failures use an `error` object and an appropriate 4xx or 5xx
 HTTP status.
 
+For a misspelled plain word, the API conservatively checks nearby indexed
+headwords. A unique close match is searched automatically and reported through
+`resolved_query` and `correction`; an ambiguous match leaves the original
+reverse search untouched and reports up to three suggestions instead. Indexed
+words, queries shorter than four letters, multiword text, and every search
+syntax form are never rewritten.
+
 Set `REVDICT_HTTP_HOST` and `REVDICT_HTTP_PORT` in the daemon's environment to
 change the listener, stopping the existing daemon before restarting it. The
 HTTP listener has no authentication or TLS. Binding to the default `0.0.0.0`

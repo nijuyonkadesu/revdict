@@ -627,8 +627,6 @@ def run_server() -> None:
         def _exit_on_signal(signum, frame):
             if server is not None:
                 server.close()
-            if http_server is not None and http_thread is not None and http_thread.is_alive():
-                http_server.shutdown()
             raise SystemExit(0)
 
         signal.signal(signal.SIGTERM, _exit_on_signal)
@@ -652,17 +650,30 @@ def run_server() -> None:
 
         from revdict import search as search_mod
         from revdict import http_api
+        from revdict.spelling import SpellingResolver
 
         search_state = search_mod._load_state()
         _autocomplete_words = search_state["headwords"]
         _autocomplete_by_length: dict[int, list[str]] = {}
+        _spelling_by_length: dict[int, list[str]] = {}
         for word in _autocomplete_words:
             _autocomplete_by_length.setdefault(len(word), []).append(word)
+            if word.isalpha():
+                _spelling_by_length.setdefault(len(word), []).append(word)
         _autocomplete_frequency = search_state["literary_frequency"]
         search_lock = threading.Lock()
 
         http_host, http_port = http_api.http_bind_from_env()
-        http_service = http_api.QueryService(search_mod.search, search_lock)
+        spelling_resolver = SpellingResolver(
+            _autocomplete_words,
+            _spelling_by_length,
+            _autocomplete_frequency,
+        )
+        http_service = http_api.QueryService(
+            search_mod.search,
+            search_lock,
+            spelling_resolver,
+        )
         # Bind TCP before publishing daemon readiness. If this fails, the
         # existing startup coordinator observes a real child failure rather
         # than adopting a daemon whose advertised API is unavailable.
