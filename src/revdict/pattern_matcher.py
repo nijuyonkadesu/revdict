@@ -14,6 +14,7 @@ _WILDCARD_TRANSLATION = {
     "#": f"[{''.join(sorted(_CONSONANTS))}]",
     "@": f"[{''.join(sorted(_VOWELS))}]",
 }
+WILDCARD_CHARACTERS = frozenset(_WILDCARD_TRANSLATION)
 
 
 def _translate_wildcard_clause(clause: str) -> str:

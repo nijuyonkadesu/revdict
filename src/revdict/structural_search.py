@@ -3,7 +3,7 @@ import heapq
 
 import numpy as np
 
-from revdict.pattern_matcher import compile_clauses
+from revdict.pattern_matcher import WILDCARD_CHARACTERS, compile_clauses
 from revdict.progress import ProgressReporter
 from revdict.query_syntax import ParsedQuery
 from revdict.structural_index import (
@@ -16,8 +16,6 @@ from revdict.structural_index import (
 # every token's initial literally -- "national aeronautics and space
 # administration" only reduces to n-a-s-a once "and" is dropped (verified
 # by hand: naively including it gives n-a-a-s-a, which never matches).
-_EXPAND_SKIP_WORDS = EXPAND_SKIP_WORDS
-_PREFIX_WILDCARDS = frozenset("*?#@")
 
 
 def _literal_prefix(clauses: list[str]) -> str | None:
@@ -29,7 +27,7 @@ def _literal_prefix(clauses: list[str]) -> str | None:
         len(clause) <= 1
         or not clause.endswith("*")
         or clause.count("*") != 1
-        or any(character in _PREFIX_WILDCARDS for character in clause[:-1])
+        or any(character in WILDCARD_CHARACTERS for character in clause[:-1])
         or clause.startswith(("+", "-"))
         or "//" in clause
     ):
@@ -83,7 +81,9 @@ def _wildcard_clause_plan(
 ) -> tuple[np.ndarray | None, bool]:
     lowered = clause.lower()
     wildcard_positions = [
-        index for index, character in enumerate(lowered) if character in _PREFIX_WILDCARDS
+        index
+        for index, character in enumerate(lowered)
+        if character in WILDCARD_CHARACTERS
     ]
     if not wildcard_positions:
         candidates = [
@@ -105,7 +105,7 @@ def _wildcard_clause_plan(
         candidates.append(planner.ids_with_length(len(lowered)))
 
     literal_letters = "".join(
-        character for character in lowered if character not in _PREFIX_WILDCARDS
+        character for character in lowered if character not in WILDCARD_CHARACTERS
     )
     required_mask = ascii_letter_mask(literal_letters)
     if required_mask:
@@ -116,7 +116,7 @@ def _wildcard_clause_plan(
         lowered.startswith("*")
         and lowered.count("*") == 1
         and len(lowered) > 1
-        and not any(character in _PREFIX_WILDCARDS for character in lowered[1:])
+        and not any(character in WILDCARD_CHARACTERS for character in lowered[1:])
     )
     exact_contains_letter = (
         len(lowered) == 3
@@ -200,7 +200,11 @@ def matching_headwords(
         target = parsed.expand_target
         matches = []
         for word in word_index:
-            tokens = [token for token in word.split() if token.lower() not in _EXPAND_SKIP_WORDS]
+            tokens = [
+                token
+                for token in word.split()
+                if token.lower() not in EXPAND_SKIP_WORDS
+            ]
             if len(tokens) < 2:
                 continue
             initials = "".join(token[0] for token in tokens if token).lower()

@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 
-_WILDCARD_TRIGGER_CHARS = set("*?#@")
+from revdict.pattern_matcher import WILDCARD_CHARACTERS
 
 
 @dataclass
@@ -21,7 +21,7 @@ def _looks_structural(text: str) -> bool:
         return True
     if text.startswith("-") or text.startswith("+"):
         return True
-    return any(char in _WILDCARD_TRIGGER_CHARS for char in text)
+    return any(char in WILDCARD_CHARACTERS for char in text)
 
 
 def parse_query(raw: str) -> ParsedQuery:

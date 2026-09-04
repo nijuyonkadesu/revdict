@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import json
 import os
-import threading
 from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
+from dataclasses import asdict, dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Any, NoReturn, cast
+from typing import Any, Literal, NoReturn, cast
 from urllib.parse import parse_qs, urlsplit
 
 from revdict import category, sort
-from revdict.spelling import SpellingResolver, correction_payload
+from revdict.phonetics import ARPABET_VOWELS, is_valid_meter_pattern
+from revdict.spelling import SpellingDecision, SpellingResolver
 
 
 API_VERSION = "v1"
@@ -24,13 +26,6 @@ MAX_RESULT_LIMIT = 100
 MAX_QUERY_LENGTH = 2048
 MAX_PHONETIC_TARGET_LENGTH = 128
 MAX_METER_LENGTH = 64
-
-ARPABET_VOWELS = frozenset(
-    {
-        "AA", "AE", "AH", "AO", "AW", "AY", "EH", "ER", "EY",
-        "IH", "IY", "OW", "OY", "UH", "UW",
-    }
-)
 
 _OPTIONAL_PARAMETERS = frozenset(
     {
@@ -47,12 +42,137 @@ _OPTIONAL_PARAMETERS = frozenset(
 _ALLOWED_PARAMETERS = _OPTIONAL_PARAMETERS | {"q"}
 
 
+@dataclass(frozen=True)
+class SearchOptions:
+    """Search controls exposed as HTTP query parameters."""
+
+    sort_mode: str | None = None
+    category: str | None = None
+    syllables: int | None = None
+    primary_vowel: str | None = None
+    rhymes_with: str | None = None
+    sounds_like: str | None = None
+    meter: str | None = None
+
+    def as_search_kwargs(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class QueryRequest:
+    """Validated representation of one ``GET /v1/query`` request."""
+
+    query: str
+    limit: int
+    options: SearchOptions
+
+    @classmethod
+    def from_query_string(cls, raw_query: str) -> "QueryRequest":
+        return _parse_query_request(raw_query)
+
+
+@dataclass(frozen=True)
+class EmotionResponse:
+    label: str | None
+    display: str | None
+    polarity: str | None
+
+
+@dataclass(frozen=True)
+class ResultResponse:
+    headword: str
+    part_of_speech: str | None
+    definition: str | None
+    examples: tuple[str, ...]
+    synonyms: tuple[str, ...]
+    relevance: int
+    emotion: EmotionResponse
+
+    @classmethod
+    def from_search_item(
+        cls,
+        item: Mapping[str, Any],
+        *,
+        headword: str,
+        relevance: int,
+    ) -> "ResultResponse":
+        label = item.get("label")
+        return cls(
+            headword=headword,
+            part_of_speech=item.get("pos"),
+            definition=item.get("definition"),
+            examples=tuple(item.get("examples") or ()),
+            synonyms=tuple(item.get("synonyms") or ()),
+            relevance=relevance,
+            emotion=EmotionResponse(
+                label=label,
+                display=item.get("emotion_display", label),
+                polarity=item.get("polarity"),
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class CorrectionSuggestionResponse:
+    word: str
+    distance: int
+
+
+@dataclass(frozen=True)
+class CorrectionResponse:
+    applied: bool
+    original: str
+    replacement: str | None
+    suggestions: tuple[CorrectionSuggestionResponse, ...]
+
+    @classmethod
+    def from_decision(
+        cls,
+        original: str,
+        decision: SpellingDecision,
+    ) -> "CorrectionResponse":
+        return cls(
+            applied=decision.applied,
+            original=original,
+            replacement=decision.replacement,
+            suggestions=tuple(
+                CorrectionSuggestionResponse(candidate.word, candidate.distance)
+                for candidate in decision.candidates
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class QueryResponse:
+    api_version: str
+    query: str
+    resolved_query: str
+    mode: Literal["definition", "reverse"]
+    count: int
+    correction: CorrectionResponse | None
+    results: tuple[ResultResponse, ...]
+
+
+@dataclass(frozen=True)
+class ErrorDetail:
+    code: str
+    message: str
+
+
+@dataclass(frozen=True)
+class ErrorResponse:
+    error: ErrorDetail
+
+
+ResponseModel = QueryResponse | ErrorResponse
+SearchFunction = Callable[..., Mapping[str, Any]]
+
+
 class APIError(ValueError):
     def __init__(self, status: HTTPStatus, code: str, message: str) -> None:
         super().__init__(message)
         self.status = status
-        self.code = code
-        self.message = message
+        self.detail = ErrorDetail(code=code, message=message)
 
 
 def http_bind_from_env(environ: Mapping[str, str] | None = None) -> tuple[str, int]:
@@ -107,7 +227,7 @@ def _optional_text(
     return value
 
 
-def parse_query_parameters(raw_query: str) -> tuple[str, int, dict[str, Any]]:
+def _parse_query_request(raw_query: str) -> QueryRequest:
     for index, character in enumerate(raw_query):
         if character == "%" and (
             index + 2 >= len(raw_query)
@@ -197,34 +317,22 @@ def parse_query_parameters(raw_query: str) -> tuple[str, int, dict[str, Any]]:
         maximum_length=MAX_PHONETIC_TARGET_LENGTH,
     )
     meter = _optional_text(parameters, "meter", maximum_length=MAX_METER_LENGTH)
-    if meter is not None and any(character not in "/x" for character in meter):
+    if meter is not None and not is_valid_meter_pattern(meter):
         _reject("invalid_meter", "The meter parameter may contain only '/' and 'x'.")
 
-    return query, limit, {
-        "sort_mode": sort_mode,
-        "category": requested_category,
-        "syllables": syllables,
-        "primary_vowel": primary_vowel,
-        "rhymes_with": rhymes_with,
-        "sounds_like": sounds_like,
-        "meter": meter,
-    }
-
-
-def _normal_result(item: dict[str, Any], headword: str, relevance: int) -> dict[str, Any]:
-    return {
-        "headword": headword,
-        "part_of_speech": item.get("pos"),
-        "definition": item.get("definition"),
-        "examples": item.get("examples") or [],
-        "synonyms": item.get("synonyms") or [],
-        "relevance": relevance,
-        "emotion": {
-            "label": item.get("label"),
-            "display": item.get("emotion_display", item.get("label")),
-            "polarity": item.get("polarity"),
-        },
-    }
+    return QueryRequest(
+        query=query,
+        limit=limit,
+        options=SearchOptions(
+            sort_mode=sort_mode,
+            category=requested_category,
+            syllables=syllables,
+            primary_vowel=primary_vowel,
+            rhymes_with=rhymes_with,
+            sounds_like=sounds_like,
+            meter=meter,
+        ),
+    )
 
 
 class QueryService:
@@ -232,47 +340,67 @@ class QueryService:
 
     def __init__(
         self,
-        search_fn: Callable[..., dict[str, Any]],
-        search_lock: threading.Lock,
+        search_fn: SearchFunction,
+        search_lock: AbstractContextManager[Any],
         spelling_resolver: SpellingResolver | None = None,
     ) -> None:
         self._search_fn = search_fn
         self._search_lock = search_lock
         self._spelling_resolver = spelling_resolver
 
-    def execute(self, query: str, limit: int, options: dict[str, Any]) -> dict[str, Any]:
+    def execute(self, request: QueryRequest) -> QueryResponse:
         decision = (
-            self._spelling_resolver.resolve(query)
+            self._spelling_resolver.resolve(request.query)
             if self._spelling_resolver is not None
             else None
         )
         resolved_query = (
             decision.replacement
             if decision is not None and decision.replacement is not None
-            else query
+            else request.query
         )
         with self._search_lock:
-            raw = self._search_fn(resolved_query, top_n=limit, **options)
+            raw = self._search_fn(
+                resolved_query,
+                top_n=request.limit,
+                **request.options.as_search_kwargs(),
+            )
 
         exact = raw.get("exact_match")
+        mode: Literal["definition", "reverse"]
         if exact is not None and exact.get("senses"):
-            results = [_normal_result(exact["senses"][0], exact["headword"], 100)]
+            results = (
+                ResultResponse.from_search_item(
+                    exact["senses"][0],
+                    headword=exact["headword"],
+                    relevance=100,
+                ),
+            )
             mode = "definition"
         else:
-            results = [
-                _normal_result(candidate, candidate["headword"], candidate["relevance"])
-                for candidate in raw.get("candidates", [])[:limit]
-            ]
+            results = tuple(
+                ResultResponse.from_search_item(
+                    candidate,
+                    headword=candidate["headword"],
+                    relevance=candidate["relevance"],
+                )
+                for candidate in raw.get("candidates", [])[:request.limit]
+            )
             mode = "reverse"
-        return {
-            "api_version": API_VERSION,
-            "query": query,
-            "resolved_query": resolved_query,
-            "mode": mode,
-            "count": len(results),
-            "correction": correction_payload(query, decision),
-            "results": results,
-        }
+        correction = (
+            CorrectionResponse.from_decision(request.query, decision)
+            if decision is not None
+            else None
+        )
+        return QueryResponse(
+            api_version=API_VERSION,
+            query=request.query,
+            resolved_query=resolved_query,
+            mode=mode,
+            count=len(results),
+            correction=correction,
+            results=results,
+        )
 
 
 class RevdictHTTPServer(HTTPServer):
@@ -292,22 +420,34 @@ class RevdictHTTPRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "revdict-http/1"
 
-    def _send_json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
-        encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
-            "utf-8"
-        )
+    def _send_json(
+        self,
+        status: HTTPStatus,
+        payload: ResponseModel,
+        *,
+        include_body: bool = True,
+        allow: str | None = None,
+    ) -> None:
+        encoded = json.dumps(
+            asdict(payload),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
         self.send_response(status.value)
+        if allow is not None:
+            self.send_header("Allow", allow)
         self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(encoded)))
+        self.send_header("Content-Length", str(len(encoded) if include_body else 0))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(encoded)
+        if include_body:
+            self.wfile.write(encoded)
 
     def _send_error(self, error: APIError) -> None:
         self._send_json(
             error.status,
-            {"error": {"code": error.code, "message": error.message}},
+            ErrorResponse(error.detail),
         )
 
     def do_GET(self) -> None:
@@ -318,9 +458,9 @@ class RevdictHTTPRequestHandler(BaseHTTPRequestHandler):
             )
             return
         try:
-            query, limit, options = parse_query_parameters(target.query)
+            request = QueryRequest.from_query_string(target.query)
             service = cast(RevdictHTTPServer, self.server).query_service
-            response = service.execute(query, limit, options)
+            response = service.execute(request)
         except APIError as error:
             self._send_error(error)
             return
@@ -341,24 +481,18 @@ class RevdictHTTPRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.OK, response)
 
     def _method_not_allowed(self, *, include_body: bool = True) -> None:
-        self.send_response(HTTPStatus.METHOD_NOT_ALLOWED.value)
-        self.send_header("Allow", "GET")
-        encoded = json.dumps(
-            {
-                "error": {
-                    "code": "method_not_allowed",
-                    "message": "Only GET is supported.",
-                }
-            },
-            separators=(",", ":"),
-        ).encode("utf-8")
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(encoded) if include_body else 0))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        if include_body:
-            self.wfile.write(encoded)
+        payload = ErrorResponse(
+            ErrorDetail(
+                code="method_not_allowed",
+                message="Only GET is supported.",
+            )
+        )
+        self._send_json(
+            HTTPStatus.METHOD_NOT_ALLOWED,
+            payload,
+            include_body=include_body,
+            allow="GET",
+        )
 
     def do_HEAD(self) -> None:
         self._method_not_allowed(include_body=False)

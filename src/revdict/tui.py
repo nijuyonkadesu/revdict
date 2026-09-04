@@ -33,13 +33,11 @@ from revdict.category import CATEGORIES
 from revdict import chat as chat_module
 from revdict import daemon
 from revdict import onelook
+from revdict.phonetics import ARPABET_VOWELS, is_valid_meter_pattern
 from revdict.progress import STAGES
 from revdict.sort import SORT_MODES
 
 
-ARPABET_VOWELS = frozenset(
-    {"AA", "AE", "AH", "AO", "AW", "AY", "EH", "ER", "EY", "IH", "IY", "OW", "OY", "UH", "UW"}
-)
 LIVE_TUI_TOP_N = 50
 COMPACT_PANE_MAX_COLUMNS = 99
 RESULT_MARKER_WIDTH = 2
@@ -232,7 +230,10 @@ class SearchControls:
             raise ValidationError("Syllables must be zero or greater.")
         if self.primary_vowel is not None and self.primary_vowel not in ARPABET_VOWELS:
             raise ValidationError("Primary vowel must be an ARPAbet vowel.")
-        if self.meter is not None and any(character not in "/x" for character in self.meter):
+        if self.meter is not None and not is_valid_meter_pattern(
+            self.meter,
+            allow_empty=True,
+        ):
             raise ValidationError("Meter may contain only / and x.")
         if self.rhymes_with is not None and not self.rhymes_with.strip():
             raise ValidationError("Rhymes-with target cannot be blank.")

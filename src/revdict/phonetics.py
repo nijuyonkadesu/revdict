@@ -1,3 +1,21 @@
+"""Shared phonetic vocabularies, validation, and record predicates."""
+
+
+ARPABET_VOWELS = frozenset(
+    {
+        "AA", "AE", "AH", "AO", "AW", "AY", "EH", "ER", "EY",
+        "IH", "IY", "OW", "OY", "UH", "UW",
+    }
+)
+METER_SYMBOLS = frozenset({"/", "x"})
+
+
+def is_valid_meter_pattern(value: str, *, allow_empty: bool = False) -> bool:
+    return (allow_empty or bool(value)) and all(
+        character in METER_SYMBOLS for character in value
+    )
+
+
 def _levenshtein(a: list[str], b: list[str]) -> int:
     """Standard edit distance over two phoneme-symbol sequences. Pure
     stdlib -- no new dependency, as the roadmap anticipated for this

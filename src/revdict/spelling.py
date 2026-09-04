@@ -111,21 +111,3 @@ class SpellingResolver:
             replacement = closest[0].word
 
         return SpellingDecision(replacement, tuple(matches[:MAX_SUGGESTIONS]))
-
-
-def correction_payload(
-    original: str,
-    decision: SpellingDecision | None,
-) -> dict | None:
-    if decision is None:
-        return None
-    suggestions = [
-        {"word": candidate.word, "distance": candidate.distance}
-        for candidate in decision.candidates
-    ]
-    return {
-        "applied": decision.applied,
-        "original": original,
-        "replacement": decision.replacement,
-        "suggestions": suggestions,
-    }

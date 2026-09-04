@@ -20,6 +20,7 @@ from revdict import sort
 from revdict import tui
 from revdict.paths import INDEX_DIR
 from revdict.index_bundle import index_layout_exists
+from revdict.phonetics import ARPABET_VOWELS, is_valid_meter_pattern
 from revdict.picker import PickerError, run_picker, write_candidate_files
 
 console = Console()
@@ -99,12 +100,6 @@ def _run_chat_config(args: argparse.Namespace) -> int:
     return 0
 
 
-_ARPABET_VOWELS = {
-    "AA", "AE", "AH", "AO", "AW", "AY", "EH", "ER", "EY",
-    "IH", "IY", "OW", "OY", "UH", "UW",
-}
-
-
 def _validate_meter_pattern(value: str) -> str:
     """argparse type= callback: rejects a --meter value containing anything
     other than '/' and 'x' up front, via an ArgumentTypeError (argparse's
@@ -112,7 +107,7 @@ def _validate_meter_pattern(value: str) -> str:
     _QuietArgumentParser into the same clean error path as an invalid
     --sort/--category choice), rather than silently accepting garbage that
     would then just never match any real headword's meter string."""
-    if not value or any(ch not in "/x" for ch in value):
+    if not is_valid_meter_pattern(value):
         raise argparse.ArgumentTypeError(
             f"invalid meter pattern {value!r}: must contain only '/' and 'x'"
         )
@@ -158,7 +153,7 @@ def _query_parser() -> argparse.ArgumentParser:
         help="Filter results to headwords with exactly N syllables.",
     )
     parser.add_argument(
-        "--primary-vowel", choices=list(_ARPABET_VOWELS), default=None, metavar="VOWEL",
+        "--primary-vowel", choices=sorted(ARPABET_VOWELS), default=None, metavar="VOWEL",
         type=str.upper,
         help="Filter results to headwords whose primary-stressed vowel is VOWEL (an ARPAbet vowel symbol, e.g. AE).",
     )

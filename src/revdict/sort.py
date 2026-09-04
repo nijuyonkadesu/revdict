@@ -1,3 +1,6 @@
+from revdict.category import IDIOM_SLANG_TAGS, OLD_REGISTER_TAGS
+
+
 SORT_MODES = (
     "relevance",
     "alpha",
@@ -15,15 +18,10 @@ SORT_MODES = (
 # Wiktionary sense tags treated as the informal end of the formal/informal
 # register spectrum for --sort most_formal. Deliberately includes
 # "informal" even though category.py's idiom_slang CATEGORY grouping
-# excludes it (category.py:9-13, where "informal" is left out as "too
-# broad" for that narrower category) -- a sort axis and a category filter
-# are allowed to define "informal" differently; --category idiom_slang and
-# --sort most_formal are not the same axis and must not be conflated.
-_INFORMAL_REGISTER_TAGS = {"slang", "vulgar", "colloquial", "idiomatic", "informal"}
-
-# Same vocabulary as category.py's "old" category (archaic/dated/obsolete/
-# historical) -- reused here for the oldest/most_modern sort axis.
-_OLD_REGISTER_TAGS = {"archaic", "dated", "obsolete", "historical"}
+# excludes it as too broad for that narrower category. A sort axis and a
+# category filter are allowed to define "informal" differently;
+# --category idiom_slang and --sort most_formal must not be conflated.
+_INFORMAL_REGISTER_TAGS = IDIOM_SLANG_TAGS | {"informal"}
 
 
 def _formality_rank(candidate: dict) -> int:
@@ -54,7 +52,7 @@ def _oldness_rank(candidate: dict) -> int:
     Global Constraints for the measured tag-density numbers behind this
     call."""
     tags = set(candidate.get("tags") or [])
-    return 0 if tags & _OLD_REGISTER_TAGS else 1
+    return 0 if tags & OLD_REGISTER_TAGS else 1
 
 
 def _modernness_rank(candidate: dict) -> int:
