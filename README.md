@@ -290,6 +290,10 @@ curl --get 'http://127.0.0.1:8787/v1/query' \
   --data-urlencode 'sort=most_common'
 ```
 
+For a complete shell client that sends highlighted text to the API and shows
+the results in a desktop notification, see
+[`define.sh`](https://github.com/nijuyonkadesu/dotfiles/blob/master/bin/define.sh).
+
 `limit` accepts 1 through 100. The optional filters are `sort`, `category`,
 `syllables`, `primary_vowel`, `rhymes_with`, `sounds_like`, and `meter`; their
 values are identical to the corresponding CLI/search-bar controls. Responses
