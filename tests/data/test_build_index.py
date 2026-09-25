@@ -10,6 +10,7 @@ from revdict.data.build_index import (
 )
 import numpy as np
 import pytest
+from revdict.index_bundle import COMPACT_WORD_INDEX_ARTIFACTS, resolve_active_index_dir
 
 
 def test_estimate_full_duration_extrapolates_linearly_from_a_sample():
@@ -307,6 +308,11 @@ def test_build_attaches_phonetics_to_every_record(monkeypatch, tmp_path):
 
     assert ("cat", "noun") in calls
     assert ("run", "verb") in calls
+    active = resolve_active_index_dir(tmp_path)
+    assert all(
+        (active / filename).is_file()
+        for filename in COMPACT_WORD_INDEX_ARTIFACTS
+    )
 
 
 def test_build_reuses_cached_phonetics_for_repeated_headword_pos_pairs(monkeypatch, tmp_path):

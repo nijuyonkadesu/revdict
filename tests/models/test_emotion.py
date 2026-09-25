@@ -1,4 +1,7 @@
 # tests/models/test_emotion.py
+import gc
+from pathlib import Path
+
 import pytest
 
 from revdict.models.emotion import (
@@ -357,6 +360,40 @@ def test_classifier_predictions_persist_by_model_revision_and_definition(tmp_pat
     assert first.classify("feeling delighted")["label"] == "joy"
     assert second.classify("feeling delighted")["label"] == "joy"
     assert inference_calls == [["feeling delighted"]]
+
+
+def test_classifier_closes_every_sqlite_connection_without_waiting_for_gc(tmp_path):
+    cache_path = tmp_path / "emotion.sqlite3"
+    classifier = EmotionClassifier(
+        cache_path=cache_path,
+        pipeline_factory=lambda *_args, **_kwargs: None,
+    )
+
+    def open_cache_descriptors() -> int:
+        total = 0
+        for descriptor in Path("/proc/self/fd").iterdir():
+            try:
+                if descriptor.resolve() == cache_path:
+                    total += 1
+            except OSError:
+                continue
+        return total
+
+    gc.collect()
+    baseline = open_cache_descriptors()
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        for index in range(20):
+            key = f"cache-key-{index}"
+            classifier._write_cache(key, {"neutral": 1.0})
+            assert classifier._read_cache(key) == {"neutral": 1.0}
+
+        assert open_cache_descriptors() == baseline
+    finally:
+        if gc_was_enabled:
+            gc.enable()
+        gc.collect()
 
 
 def test_classifier_batches_uncached_definitions_and_reuses_memory_cache(tmp_path):

@@ -1,10 +1,12 @@
 import json
 import os
+from collections.abc import Sequence
 
 import numpy as np
 import pytest
 
 from revdict import index_bundle
+from revdict.dictionary import write_compact_word_index
 
 
 def _write_staged_bundle(root, headword="word"):
@@ -108,6 +110,23 @@ def test_validation_rejects_an_out_of_range_embedding_mapping(tmp_path):
         index_bundle.validate_index_directory(staging)
 
 
+def test_validation_rejects_compact_word_index_that_disagrees_with_json(tmp_path):
+    staging, manifest = _write_staged_bundle(tmp_path)
+    write_compact_word_index(staging, {"different-word": [0]})
+    manifest = index_bundle.build_manifest(
+        staging,
+        record_count=1,
+        definition_count=1,
+        embeddings=np.array([[1.0, 0.0]], dtype="float32"),
+        record_embedding_indices=np.array([0], dtype="int32"),
+        build_id=manifest["build_id"],
+    )
+    index_bundle.write_manifest(staging, manifest)
+
+    with pytest.raises(index_bundle.IndexValidationError, match="compact word index"):
+        index_bundle.validate_index_directory(staging)
+
+
 def test_loaded_index_validation_rejects_out_of_range_word_reference(tmp_path):
     embeddings = np.array([[1.0]], dtype="float32")
     with pytest.raises(index_bundle.IndexValidationError, match="invalid row reference"):
@@ -117,6 +136,33 @@ def test_loaded_index_validation_rejects_out_of_range_word_reference(tmp_path):
             [{"headword": "word"}],
             {"word": [1]},
         )
+
+
+def test_loaded_bundle_validation_does_not_decode_prepublished_metadata(tmp_path):
+    class MetadataThatFailsIfDecoded(Sequence):
+        def __len__(self):
+            return 1
+
+        def __getitem__(self, index):
+            raise AssertionError("published metadata should not be decoded during startup")
+
+    (tmp_path / index_bundle.MANIFEST_FILENAME).write_text(
+        json.dumps(
+            {
+                "format": index_bundle.INDEX_FORMAT,
+                "schema_version": index_bundle.SCHEMA_VERSION,
+                "record_count": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    index_bundle.validate_loaded_index(
+        tmp_path,
+        np.array([[1.0]], dtype="float32"),
+        MetadataThatFailsIfDecoded(),
+        {"word": [0]},
+    )
 
 
 def test_staging_cleanup_refuses_a_directory_outside_the_index_versions(tmp_path):
