@@ -2,6 +2,7 @@
 import bisect
 import heapq
 import json
+import math
 import os
 import signal
 import socket
@@ -9,7 +10,8 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 import fcntl
@@ -28,10 +30,22 @@ from revdict.progress import ProgressReporter
 PROGRESS_PROTOCOL = "progress-v1"
 
 
-def _autocomplete_rank_key(word: str, literary_frequency: dict[str, float]) -> tuple:
+def _autocomplete_rank_key(
+    word: str,
+    literary_frequency,
+    *,
+    word_id: int | None = None,
+    aligned_frequencies: Sequence[float] | None = None,
+) -> tuple:
     """Prefer attested/common completions, then concise single headwords."""
+    if aligned_frequencies is None or word_id is None:
+        frequency = literary_frequency.get(word, 0.0)
+    else:
+        frequency = float(aligned_frequencies[word_id])
+        if math.isnan(frequency):
+            frequency = 0.0
     return (
-        -literary_frequency.get(word, 0.0),
+        -frequency,
         " " in word,
         len(word),
         word,
@@ -43,7 +57,8 @@ def _autocomplete_suggest(
     limit: int,
     words: list[str],
     words_by_length: dict[int, list[str]],
-    literary_frequency: dict[str, float],
+    literary_frequency,
+    aligned_frequencies: Sequence[float] | None = None,
 ) -> list[str]:
     """Return prefix-first suggestions without letting rare phrases crowd them out."""
     from rapidfuzz import fuzz, process
@@ -53,12 +68,28 @@ def _autocomplete_suggest(
 
     start = bisect.bisect_left(words, prefix)
     end = bisect.bisect_right(words, prefix + "\U0010ffff")
-    prefix_matches = (word for word in words[start:end] if word != prefix)
-    matches = heapq.nsmallest(
-        limit,
-        prefix_matches,
-        key=lambda word: _autocomplete_rank_key(word, literary_frequency),
-    )
+    if aligned_frequencies is None:
+        prefix_matches = (word for word in words[start:end] if word != prefix)
+        matches = heapq.nsmallest(
+            limit,
+            prefix_matches,
+            key=lambda word: _autocomplete_rank_key(word, literary_frequency),
+        )
+    else:
+        if len(aligned_frequencies) != len(words):
+            raise ValueError("Autocomplete frequencies are not aligned with headwords")
+        prefix_ids = (word_id for word_id in range(start, end) if words[word_id] != prefix)
+        match_ids = heapq.nsmallest(
+            limit,
+            prefix_ids,
+            key=lambda word_id: _autocomplete_rank_key(
+                words[word_id],
+                literary_frequency,
+                word_id=word_id,
+                aligned_frequencies=aligned_frequencies,
+            ),
+        )
+        matches = [words[word_id] for word_id in match_ids]
     if len(matches) >= limit:
         return matches
 
@@ -594,6 +625,105 @@ def _handle_progress_request(request_text: str, search_fn, emit: Callable[[dict]
     emit({"type": "result", "result": result})
 
 
+def _serve_search_connection(
+    conn: socket.socket,
+    request_text: str,
+    request: dict,
+    search_fn,
+    search_lock: threading.Lock,
+) -> None:
+    """Run one expensive query away from the latency-sensitive accept loop."""
+    try:
+        with conn:
+            if request.get("protocol") == PROGRESS_PROTOCOL:
+                def emit(event: dict) -> None:
+                    conn.sendall((json.dumps(event) + "\n").encode("utf-8"))
+
+                with search_lock:
+                    _handle_progress_request(request_text, search_fn, emit)
+            else:
+                with search_lock:
+                    response_text = _handle_request(request_text, search_fn)
+                conn.sendall(response_text.encode("utf-8"))
+    except Exception as error:
+        print(f"revdict daemon: error handling a search request: {error}")
+
+
+class _UnixRequestRouter:
+    """Keep fast daemon operations independent from serialized searches."""
+
+    def __init__(
+        self,
+        search_fn,
+        search_lock: threading.Lock,
+        autocomplete_words: list[str],
+        autocomplete_by_length: dict[int, list[str]],
+        autocomplete_frequency,
+        autocomplete_frequencies: Sequence[float] | None,
+    ) -> None:
+        self._search_fn = search_fn
+        self._search_lock = search_lock
+        self._autocomplete_words = autocomplete_words
+        self._autocomplete_by_length = autocomplete_by_length
+        self._autocomplete_frequency = autocomplete_frequency
+        self._autocomplete_frequencies = autocomplete_frequencies
+        self._search_executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix="revdict-unix-search",
+        )
+
+    def serve(self, conn: socket.socket) -> None:
+        """Read and route one request, returning immediately for searches."""
+        try:
+            chunks = []
+            while True:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            request_text = b"".join(chunks).decode("utf-8")
+            if not request_text.strip():
+                conn.close()
+                return
+            request = json.loads(request_text)
+            operation = request.get("op")
+            if operation in {"capabilities", "autocomplete"}:
+                with conn:
+                    if operation == "capabilities":
+                        conn.sendall(
+                            json.dumps({"protocols": [PROGRESS_PROTOCOL]}).encode("utf-8")
+                        )
+                    else:
+                        prefix = request.get("prefix", "").lower()
+                        limit = request.get("limit", 20)
+                        suggestions = _autocomplete_suggest(
+                            prefix,
+                            limit,
+                            self._autocomplete_words,
+                            self._autocomplete_by_length,
+                            self._autocomplete_frequency,
+                            self._autocomplete_frequencies,
+                        )
+                        conn.sendall(
+                            json.dumps({"suggestions": suggestions}).encode("utf-8")
+                        )
+                return
+            self._search_executor.submit(
+                _serve_search_connection,
+                conn,
+                request_text,
+                request,
+                self._search_fn,
+                self._search_lock,
+            )
+        except Exception:
+            conn.close()
+            raise
+
+    def close(self) -> None:
+        self._search_executor.shutdown(wait=True, cancel_futures=False)
+
+
 def run_server() -> None:
     # The lock is deliberately taken *before* importing the search module:
     # that import can load a multi-gigabyte index while no socket exists yet.
@@ -614,6 +744,7 @@ def run_server() -> None:
     server = None
     http_server = None
     http_thread = None
+    request_router = None
     owns_socket = False
     try:
         try:
@@ -661,6 +792,13 @@ def run_server() -> None:
             if word.isalpha():
                 _spelling_by_length.setdefault(len(word), []).append(word)
         _autocomplete_frequency = search_state["literary_frequency"]
+        word_index = search_state["word_index"]
+        _autocomplete_frequencies = getattr(word_index, "frequencies", None)
+        if (
+            _autocomplete_frequencies is not None
+            and len(_autocomplete_frequencies) != len(_autocomplete_words)
+        ):
+            raise RuntimeError("Autocomplete frequencies are not aligned with headwords")
         search_lock = threading.Lock()
 
         http_host, http_port = http_api.http_bind_from_env()
@@ -698,6 +836,14 @@ def run_server() -> None:
 
         owns_socket = True
         server.listen(5)
+        request_router = _UnixRequestRouter(
+            search_mod.search,
+            search_lock,
+            _autocomplete_words,
+            _autocomplete_by_length,
+            _autocomplete_frequency,
+            _autocomplete_frequencies,
+        )
         http_thread = threading.Thread(
             target=http_server.serve_forever,
             kwargs={"poll_interval": 0.1},
@@ -715,40 +861,7 @@ def run_server() -> None:
         while True:
             conn, _ = server.accept()
             try:
-                with conn:
-                    chunks = []
-                    while True:
-                        chunk = conn.recv(65536)
-                        if not chunk:
-                            break
-                        chunks.append(chunk)
-                    request_text = b"".join(chunks).decode("utf-8")
-                    if not request_text.strip():
-                        continue
-                    request = json.loads(request_text)
-                    if request.get("op") == "capabilities":
-                        conn.sendall(json.dumps({"protocols": [PROGRESS_PROTOCOL]}).encode("utf-8"))
-                    elif request.get("op") == "autocomplete":
-                        prefix = request.get("prefix", "").lower()
-                        limit = request.get("limit", 20)
-                        suggestions = _autocomplete_suggest(
-                            prefix,
-                            limit,
-                            _autocomplete_words,
-                            _autocomplete_by_length,
-                            _autocomplete_frequency,
-                        )
-                        conn.sendall(json.dumps({"suggestions": suggestions}).encode("utf-8"))
-                    elif request.get("protocol") == PROGRESS_PROTOCOL:
-                        def emit(event: dict) -> None:
-                            conn.sendall((json.dumps(event) + "\n").encode("utf-8"))
-
-                        with search_lock:
-                            _handle_progress_request(request_text, search_mod.search, emit)
-                    else:
-                        with search_lock:
-                            response_text = _handle_request(request_text, search_mod.search)
-                        conn.sendall(response_text.encode("utf-8"))
+                request_router.serve(conn)
             except Exception as error:
                 print(f"revdict daemon: error handling a request: {error}")
     finally:
@@ -760,6 +873,8 @@ def run_server() -> None:
             http_thread.join()
         if server is not None:
             server.close()
+        if request_router is not None:
+            request_router.close()
         search_module = locals().get("search_mod")
         if search_module is not None:
             search_module.close_state()
