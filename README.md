@@ -79,45 +79,53 @@ that share a gloss while retaining record-level ranking.
 
 ### Search latency
 
-The table below is an end-to-end daemon benchmark on the real 787,587-headword,
+The table below is an end-to-end daemon benchmark on the real 787,585-headword,
 1,267,250-sense index using an AMD Ryzen 7 7700 (CPU only), `top_n=10` unless
 shown otherwise. Times include Unix-socket transport, result enrichment, and
-JSON encoding. “First call” is the first occurrence of that query string in
-the daemon process; “median” is five calls. There is no query/result cache:
-every request is planned and executed. The persistent definition-emotion
-cache described below is still used, so a result containing previously unseen
-definitions can additionally pay one batched classifier inference.
+JSON encoding. “First call” is the first timed request for that workload after
+restarting the daemon; the remaining rows were measured sequentially in the
+same process, and “median” is five subsequent calls. There is no query/result
+cache: every request is planned and executed. The persistent
+definition-emotion cache described below is still used, so a result containing
+previously unseen definitions can additionally pay one batched classifier
+inference.
 
-| Workload | Previous scan | First call | Median of 5 |
-|---|---:|---:|---:|
-| Semantic reverse lookup | — | 632.0 ms | 521.9 ms |
-| Semantic + structural (`bl*:snow`) | — | 478.7 ms | 488.0 ms |
-| Autocomplete, prefix (`blu`) | — | 8.2 ms | 8.2 ms |
-| Autocomplete, fuzzy (`xqz`) | — | 3.2 ms | 2.4 ms |
-| Prefix (`blue*`) | 2.4 ms | 4.0 ms | 2.9 ms |
-| Suffix (`*bird`) | 229.3 ms | 3.4 ms | 2.7 ms |
-| Mixed wildcard (`bl????rd`) | 176.3 ms | 7.5 ms | 6.8 ms |
-| Fixed length (`?????`) | 433.2 ms | 17.1 ms | 15.5 ms |
-| Consonant/vowel pattern (`#@#@`) | 211.4 ms | 7.2 ms | 5.5 ms |
-| Combined clauses (`?????,*y*`) | 220.3 ms | 9.5 ms | 8.3 ms |
-| Anagram (`//joyful`) | 355.8 ms | 0.6 ms | 0.2 ms |
-| Excluded letters (`-abcd`) | 1,135.8 ms | 17.6 ms | 17.1 ms |
-| Restricted alphabet (`+abcd`) | 264.4 ms | 2.5 ms | 1.7 ms |
-| Acronym expansion (`expand:nasa`) | 168.7 ms | 1.0 ms | 0.4 ms |
-| Phrase token (`**winter**`) | 112.3 ms | 4.5 ms | 3.4 ms |
-| Broad prefix + category (`a*`, noun) | 1,244.1 ms | 24.9 ms | 18.9 ms |
-| Broad prefix + syllables (`a*`, 2) | 1,004.1 ms | 15.4 ms | 14.8 ms |
-| Prefix + primary vowel (`blue*`, UW) | 14.9 ms | 3.2 ms | 2.8 ms |
-| Fixed length + rhyme (`??????`, coat) | — | 92.1 ms | 27.9 ms |
-| Prefix + sounds-like (`c*`, cat) | — | 13.3 ms | 12.4 ms |
-| Prefix + meter (`blue*`, `/`) | 15.3 ms | 4.8 ms | 4.2 ms |
-| Combined category + syllables | — | 14.7 ms | 13.1 ms |
-| Suffix + alphabetical sort (`top_n=30`) | — | 46.2 ms | 14.7 ms |
+| Workload                                         | Previous scan | First call | Median of 5 |
+| ------------------------------------------------ | ------------: | ---------: | ----------: |
+| Semantic reverse lookup                          |             — |   489.5 ms |    357.2 ms |
+| Semantic + structural (`bl*:snow`)               |             — |   661.4 ms |    502.0 ms |
+| Autocomplete, broad prefix (`b`)                 |             — |    14.3 ms |     14.1 ms |
+| Autocomplete, prefix (`blu`)                     |             — |     0.3 ms |      0.3 ms |
+| Autocomplete, fuzzy (`xqz`)                      |             — |     5.1 ms |      2.4 ms |
+| Prefix (`blue*`)                                 |        2.4 ms |     4.5 ms |      3.0 ms |
+| Suffix (`*bird`)                                 |      229.3 ms |     7.3 ms |      2.8 ms |
+| Mixed wildcard (`bl????rd`)                      |      176.3 ms |     8.8 ms |      6.7 ms |
+| Fixed length (`?????`)                           |      433.2 ms |    18.2 ms |     16.6 ms |
+| Consonant/vowel pattern (`#@#@`)                 |      211.4 ms |     7.3 ms |      5.5 ms |
+| Combined clauses (`?????,*y*`)                   |      220.3 ms |    10.0 ms |      8.5 ms |
+| Anagram (`//joyful`)                             |      355.8 ms |     1.1 ms |      0.3 ms |
+| Excluded letters (`-abcd`)                       |    1,135.8 ms |    18.2 ms |     17.3 ms |
+| Restricted alphabet (`+abcd`)                    |      264.4 ms |     3.4 ms |      1.7 ms |
+| Acronym expansion (`expand:nasa`)                |      168.7 ms |     1.2 ms |      0.5 ms |
+| Phrase token (`**winter**`)                      |      112.3 ms |     5.9 ms |      3.3 ms |
+| Broad prefix + category (`a*`, noun)             |    1,244.1 ms |    20.9 ms |     18.9 ms |
+| Broad prefix + syllables (`a*`, 2)               |    1,004.1 ms |    17.8 ms |     14.7 ms |
+| Prefix + primary vowel (`blue*`, UW)             |       14.9 ms |     3.7 ms |      2.9 ms |
+| Fixed length + rhyme (`??????`, coat)            |             — |    23.4 ms |     21.6 ms |
+| Prefix + sounds-like (`c*`, cat)                 |             — |    17.5 ms |     12.5 ms |
+| Prefix + meter (`blue*`, `/`)                    |       15.3 ms |     5.4 ms |      4.3 ms |
+| Combined category + syllables (`a*`, noun, 2)    |             — |    15.9 ms |     14.2 ms |
+| Suffix + alphabetical sort (`*bird`, `top_n=30`) |             — |    17.1 ms |     14.2 ms |
 
 Semantic searches still exhaustively score the complete float32 embedding
 matrix and rerank at least 600 candidates. Structural planning changes only
 how an exact eligible scope is found; it does not reduce the semantic pool or
 approximate any filter.
+
+Autocomplete is not debounced. Its frequency-ranked prefix lookup reads the
+headword-aligned compact frequency array directly, and the daemon services it
+independently of the serialized semantic-search worker. Full result searches
+retain their 200 ms typing debounce.
 
 ### Emotion tagging
 
@@ -187,21 +195,21 @@ scrollbars: mouse-wheel scrolling works in either pane, and words wrap only at
 word boundaries. Footer actions use bracketed key codes such as `[F1] Help`, so
 they remain visibly interactive even when colours are disabled.
 
-| Key | Action |
-|---|---|
-| `F1` | Toggle generated query, filter, and keybinding help |
-| `F2` | Open/close search controls (`↑` / `↓` choose Sort and Category) |
-| `F3` | Toggle the preview pane |
-| `F4` | Toggle writing chat; Enter sends while its input has focus |
-| `F5` | Open/save the active chat provider’s local settings |
-| `Ctrl-Z` | In Chat, undo the latest turn and restore its message |
-| `Ctrl-Y` | In Chat, retry the latest response |
-| `Ctrl-R` | Cycle sort order |
-| `Ctrl-N` / `Ctrl-P` | Select next/previous result |
-| `Enter` | Copy the selected headword |
-| `Ctrl-O` | Copy and open the selected result's OneLook link |
-| `Esc` | Clear the query; press again on an empty query to quit |
-| `Ctrl-C` | Quit immediately |
+| Key                 | Action                                                          |
+| ------------------- | --------------------------------------------------------------- |
+| `F1`                | Toggle generated query, filter, and keybinding help             |
+| `F2`                | Open/close search controls (`↑` / `↓` choose Sort and Category) |
+| `F3`                | Toggle the preview pane                                         |
+| `F4`                | Toggle writing chat; Enter sends while its input has focus      |
+| `F5`                | Open/save the active chat provider’s local settings             |
+| `Ctrl-Z`            | In Chat, undo the latest turn and restore its message           |
+| `Ctrl-Y`            | In Chat, retry the latest response                              |
+| `Ctrl-R`            | Cycle sort order                                                |
+| `Ctrl-N` / `Ctrl-P` | Select next/previous result                                     |
+| `Enter`             | Copy the selected headword                                      |
+| `Ctrl-O`            | Copy and open the selected result's OneLook link                |
+| `Esc`               | Clear the query; press again on an empty query to quit          |
+| `Ctrl-C`            | Quit immediately                                                |
 
 The preview ends with a terminal-native OneLook link for the selected result.
 Hold Ctrl and click the URL to open that result in your browser.
@@ -355,22 +363,22 @@ Beyond plain word lookups and free-text meaning search, `revdict` understands
 a small pattern-matching DSL, typed directly into the same prompt (works in
 both the live session and one-shot `revdict "..."` queries):
 
-| Query | Matches |
-|---|---|
-| `bluebird` | Exact word lookup / free-text meaning search (unchanged default) |
-| `blue*` | Words starting with "blue" |
-| `*bird` | Words ending with "bird" |
-| `bl????rd` | Starts with "bl", ends with "rd", 4 letters between |
-| `?????` | Any 5-letter word |
-| `*y*` | Words containing "y" anywhere |
-| `?????,*y*` | Combine clauses with a comma (AND): 5 letters AND contains "y" |
-| `//fuljyo` or `//fuljyo//` | Anagram/unscramble: words using exactly these letters |
-| `-abcd` | Words that don't contain any of these letters (one-shot CLI use needs `revdict -- -abcd` — the leading `-` otherwise looks like a flag to argparse; unaffected in the live session) |
-| `+abcd` | Words built only from these letters |
-| `bl*:snow` | Starts with "bl" AND related in meaning to "snow" |
-| `:snow` | Meaning search, explicit form (same as typing `snow` directly) |
-| `**winter**` | Multi-word phrases containing the whole word "winter" |
-| `expand:nasa` | Phrases whose initials spell "nasa" |
+| Query                      | Matches                                                                                                                                                                             |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bluebird`                 | Exact word lookup / free-text meaning search (unchanged default)                                                                                                                    |
+| `blue*`                    | Words starting with "blue"                                                                                                                                                          |
+| `*bird`                    | Words ending with "bird"                                                                                                                                                            |
+| `bl????rd`                 | Starts with "bl", ends with "rd", 4 letters between                                                                                                                                 |
+| `?????`                    | Any 5-letter word                                                                                                                                                                   |
+| `*y*`                      | Words containing "y" anywhere                                                                                                                                                       |
+| `?????,*y*`                | Combine clauses with a comma (AND): 5 letters AND contains "y"                                                                                                                      |
+| `//fuljyo` or `//fuljyo//` | Anagram/unscramble: words using exactly these letters                                                                                                                               |
+| `-abcd`                    | Words that don't contain any of these letters (one-shot CLI use needs `revdict -- -abcd` — the leading `-` otherwise looks like a flag to argparse; unaffected in the live session) |
+| `+abcd`                    | Words built only from these letters                                                                                                                                                 |
+| `bl*:snow`                 | Starts with "bl" AND related in meaning to "snow"                                                                                                                                   |
+| `:snow`                    | Meaning search, explicit form (same as typing `snow` directly)                                                                                                                      |
+| `**winter**`               | Multi-word phrases containing the whole word "winter"                                                                                                                               |
+| `expand:nasa`              | Phrases whose initials spell "nasa"                                                                                                                                                 |
 
 Note: `*`, `?`, `#`, `@`, `//` (anywhere in the string), and a leading
 `+`/`-` are pattern-syntax triggers, so a free-text meaning query
@@ -388,19 +396,19 @@ explicitly.
 By default, results are ordered by relevance ("most similar" to your
 query). Override this with `--sort`:
 
-| `--sort` value | Order |
-|---|---|
-| `relevance` (default) | Most similar first (semantic match quality) |
-| `alpha` | A → Z |
-| `alpha_desc` | Z → A |
-| `shortest` | Shortest word first |
-| `longest` | Longest word first |
-| `most_common` | Most common in the 2010–2019 English Fiction corpus first |
-| `least_common` | Least common in the 2010–2019 English Fiction corpus first |
-| `most_formal` | Most formal-register first (e.g. "lavatory" before "toilet" before "khazi") |
-| `oldest` | Most archaic/dated/obsolete/historical-tagged first |
-| `most_modern` | Least archaic/dated/obsolete/historical-tagged first |
-| `most_lyrical` | Smoothest-sounding (fewest/shortest consonant clusters) first -- experimental |
+| `--sort` value        | Order                                                                         |
+| --------------------- | ----------------------------------------------------------------------------- |
+| `relevance` (default) | Most similar first (semantic match quality)                                   |
+| `alpha`               | A → Z                                                                         |
+| `alpha_desc`          | Z → A                                                                         |
+| `shortest`            | Shortest word first                                                           |
+| `longest`             | Longest word first                                                            |
+| `most_common`         | Most common in the 2010–2019 English Fiction corpus first                     |
+| `least_common`        | Least common in the 2010–2019 English Fiction corpus first                    |
+| `most_formal`         | Most formal-register first (e.g. "lavatory" before "toilet" before "khazi")   |
+| `oldest`              | Most archaic/dated/obsolete/historical-tagged first                           |
+| `most_modern`         | Least archaic/dated/obsolete/historical-tagged first                          |
+| `most_lyrical`        | Smoothest-sounding (fewest/shortest consonant clusters) first -- experimental |
 
 ```bash
 revdict "happy" --sort alpha --no-interactive
@@ -421,7 +429,7 @@ subject-matter domain — a legal term like "writ" is not specifically
 detected as legal, only as (in this case) untagged/neutral register; true
 topic/domain detection (e.g. distinguishing legal terms specifically) is
 not yet implemented. These three sorts rank by whichever single sense of
-a word actually matched your query, not by whether the word has *any*
+a word actually matched your query, not by whether the word has _any_
 tagged sense anywhere — a word like "glad" can have separate obsolete and
 informal senses in Wiktionary, but if your query matches its plain,
 untagged sense, it sorts as neutral/formal-tied rather than as old or
@@ -440,15 +448,15 @@ excluded.
 
 Results default to matching any part of speech or register. Narrow them with `--category`:
 
-| `--category` value | Matches |
-|---|---|
-| `all` (default) | Everything |
-| `noun` | Nouns only |
-| `adjective` | Adjectives only |
-| `verb` | Verbs only |
-| `adverb` | Adverbs only |
-| `idiom_slang` | Idiomatic phrases, slang, vulgar, and colloquial senses |
-| `old` | Archaic, dated, obsolete, and historical senses |
+| `--category` value | Matches                                                 |
+| ------------------ | ------------------------------------------------------- |
+| `all` (default)    | Everything                                              |
+| `noun`             | Nouns only                                              |
+| `adjective`        | Adjectives only                                         |
+| `verb`             | Verbs only                                              |
+| `adverb`           | Adverbs only                                            |
+| `idiom_slang`      | Idiomatic phrases, slang, vulgar, and colloquial senses |
+| `old`              | Archaic, dated, obsolete, and historical senses         |
 
 ```bash
 revdict "feeling of intense annoyance" --category adjective --no-interactive
@@ -460,13 +468,13 @@ revdict "feeling of intense annoyance" --category adjective --no-interactive
 
 Five filters based on pronunciation, computed from a `revdict build-index` reindex (see below) — combine any of them, and combine them with `--category`/`--sort` too:
 
-| Flag | Matches |
-|---|---|
-| `--syllables N` | Headwords with exactly N syllables |
-| `--primary-vowel VOWEL` | Headwords whose stressed syllable's vowel is VOWEL (an ARPAbet vowel symbol — AA, AE, AH, AO, AW, AY, EH, ER, EY, IH, IY, OW, OY, UH, UW) |
-| `--rhymes-with WORD` | Headwords that rhyme with WORD |
-| `--sounds-like WORD` | Headwords that are phonetically close to WORD (not just spelled similarly) |
-| `--meter PATTERN` | Headwords whose stressed/unstressed syllable pattern matches PATTERN — a string of `/` (stressed) and `x` (unstressed), one character per syllable, e.g. `/x` (trochee, like "happy"), `x/` (iamb, like "record" the verb), `/xx` (dactyl, like "elephant") |
+| Flag                    | Matches                                                                                                                                                                                                                                                     |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--syllables N`         | Headwords with exactly N syllables                                                                                                                                                                                                                          |
+| `--primary-vowel VOWEL` | Headwords whose stressed syllable's vowel is VOWEL (an ARPAbet vowel symbol — AA, AE, AH, AO, AW, AY, EH, ER, EY, IH, IY, OW, OY, UH, UW)                                                                                                                   |
+| `--rhymes-with WORD`    | Headwords that rhyme with WORD                                                                                                                                                                                                                              |
+| `--sounds-like WORD`    | Headwords that are phonetically close to WORD (not just spelled similarly)                                                                                                                                                                                  |
+| `--meter PATTERN`       | Headwords whose stressed/unstressed syllable pattern matches PATTERN — a string of `/` (stressed) and `x` (unstressed), one character per syllable, e.g. `/x` (trochee, like "happy"), `x/` (iamb, like "record" the verb), `/xx` (dactyl, like "elephant") |
 
 ```bash
 revdict "feeling of intense annoyance" --syllables 2 --no-interactive
