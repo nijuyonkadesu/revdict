@@ -159,9 +159,9 @@ def test_anthropic_chat_streams_content_block_deltas():
 def test_required_key_is_reported_without_attempting_a_request():
     client = chat.ChatClient(transport=lambda *_args: pytest.fail("must not request"), environment={})
 
-    with pytest.raises(chat.ChatConfigurationError, match="OPENAI_API_KEY"):
+    with pytest.raises(chat.ChatConfigurationError, match="ANTHROPIC_API_KEY"):
         client.complete(
-            chat.ProviderSettings("openai", "https://api.openai.com/v1", "gpt-4.1-mini", "OPENAI_API_KEY"),
+            chat.ProviderSettings("anthropic", "https://api.anthropic.com/v1", "claude-sonnet-4-5", "ANTHROPIC_API_KEY"),
             [], "Help me use this word."
         )
 
@@ -220,3 +220,16 @@ def test_chat_controller_keeps_only_one_provider_request_in_flight():
         assert calls == [("first", "structured request")]
     finally:
         controller.close()
+
+
+def test_openai_key_is_optional_and_auth_header_omitted():
+    seen = {}
+
+    def transport(url, headers, payload):
+        seen["headers"] = headers
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    client = chat.ChatClient(transport=transport, environment={})
+    provider = chat.ProviderSettings("openai", "http://localhost:8080/v1", "m", "OPENAI_API_KEY")
+    assert client.complete(provider, [], "hi") == "ok"
+    assert "Authorization" not in seen["headers"]

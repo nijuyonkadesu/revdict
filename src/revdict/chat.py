@@ -130,6 +130,9 @@ def discover_gemini_models(api_key: str, *, fetch: Callable[[str, dict[str, str]
     return filter_gemini_models(fetch(GEMINI_API_BASE + "/models", {"x-goog-api-key": api_key}))
 
 
+OPTIONAL_KEY_PROVIDERS = frozenset({"openai", "ollama"})
+
+
 def test_provider(
     provider: ProviderSettings,
     *,
@@ -139,7 +142,7 @@ def test_provider(
     """Make one cheap models request; this intentionally never generates text."""
     environment = os.environ if environment is None else environment
     api_key = provider.api_key or (environment.get(provider.api_key_env) if provider.api_key_env else None)
-    if provider.provider != "ollama" and not api_key:
+    if provider.provider not in OPTIONAL_KEY_PROVIDERS and not api_key:
         raise ChatConfigurationError(f"Set or configure {provider.api_key_env} before testing {provider.provider}.")
     if provider.provider in {"openai", "ollama"}:
         base_url = provider.base_url.rstrip("/")
@@ -295,7 +298,7 @@ class ChatClient:
         if not provider.api_key_env:
             return None
         api_key = provider.api_key or self._environment.get(provider.api_key_env)
-        if provider.provider == "ollama":
+        if provider.provider in OPTIONAL_KEY_PROVIDERS:
             return api_key
         if not api_key:
             raise ChatConfigurationError(f"Set {provider.api_key_env} before using {provider.provider}.")

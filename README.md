@@ -254,7 +254,7 @@ revdict chat-config --provider anthropic --model claude-sonnet-4-5 --api-key "$A
 ```
 
 An API key can instead be supplied by the provider-specific environment
-variable shown above. Ollama's key is optional (`REVDICT_OLLAMA_API_KEY`).
+variable shown above. The key is optional for OpenAI-compatible endpoints (`OPENAI_API_KEY`) and Ollama (`REVDICT_OLLAMA_API_KEY`); when omitted, no `Authorization` header is sent.
 The provider test only lists models, so it does not load or spam a slow local
 generation model.
 
