@@ -866,6 +866,7 @@ class ChatTranscriptControl(UIControl):
         self._turns = turns
         self._lines: list[list[tuple]] = []
         self._cursor_line = 0
+        self.follow = True
 
     def reset_scroll(self) -> None:
         self._cursor_line = 0
@@ -914,6 +915,8 @@ class MouseScrollableWindow(Window):
         set_cursor_line = getattr(self.content, "set_cursor_line", None)
         if set_cursor_line is not None:
             set_cursor_line(self.vertical_scroll)
+        if hasattr(self.content, "follow"):
+            self.content.follow = self.vertical_scroll >= maximum
         get_app().invalidate()
         return None
 
@@ -1519,7 +1522,7 @@ class NativeTui:
                 draft=chat_module.default_writing_prompt(context),
             )
         self._active_chat_session_key = key
-        self._render_chat_transcript()
+        self._render_chat_transcript(follow=True)
         self.chat_input.text = self._active_chat_session.draft
         self.chat_input.buffer.cursor_position = len(self.chat_input.text)
         return key
@@ -1738,7 +1741,7 @@ class NativeTui:
         session.draft = user_turn.text
         self.chat_input.text = user_turn.text
         self.chat_input.buffer.cursor_position = len(user_turn.text)
-        self._render_chat_transcript()
+        self._render_chat_transcript(follow=True)
         self.status.text = "Last chat turn restored to the message box."
         self.application.invalidate()
 
@@ -1872,15 +1875,19 @@ class NativeTui:
         if key == self._active_chat_session_key:
             self._sync_active_chat_transcript()
 
-    def _render_chat_transcript(self) -> None:
-        self.chat_transcript_control.set_cursor_line(1_000_000)
+    def _render_chat_transcript(self, *, follow: bool = False) -> None:
+        """Pin to the bottom while following; `follow=True` resumes following."""
+        if follow:
+            self.chat_transcript_control.follow = True
+        if self.chat_transcript_control.follow:
+            self.chat_transcript_control.set_cursor_line(1_000_000)
 
     def _begin_chat_response(self, key: ChatSessionKey) -> None:
         session = self._chat_sessions[key]
         session.streamed_answer = ""
         session.turns.append(ChatTurn("assistant", "", pending=True))
         if key == self._active_chat_session_key:
-            self._sync_active_chat_transcript()
+            self._render_chat_transcript(follow=True)
         self._chat_spinner_active = True
         self._chat_spinner_frame = 0
         self.chat_progress.text = "⠋ Writing assistant · streaming"
