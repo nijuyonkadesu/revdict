@@ -253,6 +253,8 @@ revdict chat-config --provider openai --model gpt-4.1-mini --api-key "$OPENAI_AP
 revdict chat-config --provider anthropic --model claude-sonnet-4-5 --api-key "$ANTHROPIC_API_KEY" --test
 ```
 
+The F4 chat is one global conversation by default. Start `revdict --chat-per-word` to keep a separate chat for each dictionary sense and restore it when you return to that result.
+
 An API key can instead be supplied by the provider-specific environment
 variable shown above. The key is optional for OpenAI-compatible endpoints (`OPENAI_API_KEY`) and Ollama (`REVDICT_OLLAMA_API_KEY`); when omitted, no `Authorization` header is sent.
 The provider test only lists models, so it does not load or spam a slow local

@@ -416,6 +416,63 @@ def test_run_query_prints_candidate_synonyms_column_when_present(monkeypatch, ca
     assert "glad" in captured.out and "elated" in captured.out
 
 
+def test_run_query_prints_matched_sense_for_reverse_candidate(monkeypatch, capsys):
+    fake_result = {
+        "exact_match": None,
+        "candidates": [
+            {
+                "headword": "girl",
+                "pos": "noun",
+                "definition": "a female human offspring",
+                "matched_definition": "an informal machine sense",
+                "matched_pos": None,
+                "examples": [],
+                "label": "neutral",
+                "polarity": "neutral",
+                "relevance": 88,
+            }
+        ],
+    }
+    monkeypatch.setattr(cli, "_get_search_result", lambda query, top_n, sort_mode=None, category=None, syllables=None, primary_vowel=None, rhymes_with=None, sounds_like=None, meter=None: fake_result)
+    monkeypatch.setattr(cli.console, "width", 200)
+
+    code = cli._run_query("machine", top_n=10, interactive=False)
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "a female human offspring" in captured.out
+    assert "Matched sense: an informal machine sense" in captured.out
+
+
+def test_run_jsonl_query_includes_matched_sense_fields(monkeypatch, capsys):
+    fake_result = {
+        "exact_match": None,
+        "candidates": [
+            {
+                "headword": "girl",
+                "pos": "noun",
+                "definition": "a female human offspring",
+                "matched_definition": "an informal machine sense",
+                "matched_pos": "noun",
+                "examples": [],
+                "label": "neutral",
+                "polarity": "neutral",
+                "relevance": 88,
+            }
+        ],
+    }
+    monkeypatch.setattr(cli, "_get_search_result", lambda query, top_n, sort_mode=None, category=None, syllables=None, primary_vowel=None, rhymes_with=None, sounds_like=None, meter=None: fake_result)
+
+    code = cli._run_jsonl_query("machine")
+
+    captured = capsys.readouterr()
+    assert code == 0
+    row = json.loads(captured.out.strip().splitlines()[0])
+    assert row["definition"] == "a female human offspring"
+    assert row["matched_definition"] == "an informal machine sense"
+    assert row["matched_sense"] == "Matched sense: an informal machine sense"
+
+
 def test_run_query_prints_static_results_when_not_interactive(monkeypatch, capsys):
     fake_result = {
         "exact_match": None,
@@ -541,6 +598,27 @@ def test_truecolor_flag_starts_the_native_tui_with_truecolor_enabled(monkeypatch
 
     assert cli.main(["--truecolor"]) == 0
     assert calls == [{"truecolor": True}]
+
+
+def test_chat_per_word_flag_starts_the_native_tui_with_per_word_chat(monkeypatch):
+    monkeypatch.setattr(cli, "_index_exists", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    calls = []
+    monkeypatch.setattr(cli.tui, "run", lambda **kwargs: calls.append(kwargs))
+
+    assert cli.main(["--chat-per-word", "--truecolor"]) == 0
+    assert calls == [{"truecolor": True, "chat_per_word": True}]
+
+
+def test_chat_per_word_flag_warns_when_used_with_a_query(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_index_exists", lambda: True)
+    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: True)
+    calls = []
+    monkeypatch.setattr(cli, "_run_query", lambda query, *args, **kwargs: calls.append(query) or 0)
+
+    assert cli.main(["--chat-per-word", "fabric"]) == 0
+    assert calls == ["fabric"]
+    assert "only applies to the native TUI" in capsys.readouterr().out
 
 
 def test_main_fzf_flag_starts_the_legacy_live_session(monkeypatch):

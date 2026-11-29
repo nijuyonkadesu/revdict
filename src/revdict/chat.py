@@ -169,10 +169,13 @@ def writing_instruction() -> str:
     )
 
 
+LEXICAL_BOOTSTRAP_INTRO = "Use this lexical context accurately for the rest of this conversation."
+
+
 def lexical_bootstrap(context: LexicalContext) -> str:
     """The hidden first history entry that gives a session its selected sense."""
     return (
-        "Use this lexical context accurately for the rest of this conversation.\n\n"
+        f"{LEXICAL_BOOTSTRAP_INTRO}\n\n"
         f"Search query: {context.query}\n"
         f"Highlighted word: {context.headword} ({context.part_of_speech})\n"
         f"Definition: {context.definition}"

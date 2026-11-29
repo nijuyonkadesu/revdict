@@ -21,7 +21,7 @@ from revdict import tui
 from revdict.paths import INDEX_DIR
 from revdict.index_bundle import index_layout_exists
 from revdict.phonetics import ARPABET_VOWELS, is_valid_meter_pattern
-from revdict.picker import PickerError, run_picker, write_candidate_files
+from revdict.picker import PickerError, matched_sense_text, run_picker, write_candidate_files
 
 console = Console()
 
@@ -137,6 +137,11 @@ def _query_parser() -> argparse.ArgumentParser:
         help="Use 24-bit rendering in the native TUI when COLORTERM advertises truecolor or 24bit.",
     )
     parser.add_argument(
+        "--chat-per-word",
+        action="store_true",
+        help="Keep a separate F4 chat for each dictionary sense instead of one global chat.",
+    )
+    parser.add_argument(
         "--sort",
         choices=list(sort.SORT_MODES),
         default=None,
@@ -215,10 +220,14 @@ def _print_static_results(result: dict) -> None:
     for position, candidate in enumerate(result["candidates"], start=1):
         stress_text = Text.from_ansi(candidate["stress"]) if candidate.get("stress") else ""
         synonyms = candidate.get("synonyms")
+        definition = candidate["definition"]
+        matched = matched_sense_text(candidate)
+        if matched:
+            definition += "\n" + matched
         table.add_row(
             str(position),
             candidate["headword"],
-            candidate["definition"],
+            definition,
             stress_text,
             f"{candidate.get('emotion_display', candidate['label'])} · {candidate['polarity']}",
             ", ".join(synonyms) if synonyms else "",
@@ -421,6 +430,9 @@ def _build_result_rows(result: dict) -> list[dict]:
                 "synonyms": first_sense.get("synonyms") or [],
                 "examples": first_sense["examples"],
                 "relevance": 100,
+                "matched_definition": None,
+                "matched_pos": None,
+                "matched_sense": None,
                 "is_exact": True,
             }
         )
@@ -437,6 +449,9 @@ def _build_result_rows(result: dict) -> list[dict]:
                 "synonyms": candidate.get("synonyms") or [],
                 "examples": candidate["examples"],
                 "relevance": candidate["relevance"],
+                "matched_definition": candidate.get("matched_definition"),
+                "matched_pos": candidate.get("matched_pos"),
+                "matched_sense": matched_sense_text(candidate),
                 "is_exact": False,
             }
         )
@@ -510,6 +525,18 @@ def _run_copy_selection(headword: str) -> int:
     return 0
 
 
+TUI_FLAGS = frozenset({"--truecolor", "--chat-per-word"})
+
+
+def _tui_run_options(argv: list[str]) -> dict[str, bool]:
+    options = {}
+    if "--truecolor" in argv:
+        options["truecolor"] = True
+    if "--chat-per-word" in argv:
+        options["chat_per_word"] = True
+    return options
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
 
@@ -561,15 +588,12 @@ def main(argv: list[str] | None = None) -> int:
             picker.run_live_session()
             return 0
 
-        if not argv or argv == ["--truecolor"]:
+        if all(arg in TUI_FLAGS for arg in argv):
             if not _index_exists():
                 _print_no_index_error()
                 return 1
             if sys.stdout.isatty():
-                if argv == ["--truecolor"]:
-                    tui.run(truecolor=True)
-                else:
-                    tui.run()
+                tui.run(**_tui_run_options(argv))
                 return 0
             query = console.input("[bold]> [/bold]")
             return _run_query(query, top_n=30, interactive=False)
@@ -583,6 +607,11 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
         interactive = not args.no_interactive and sys.stdout.isatty()
+        if "--chat-per-word" in argv:
+            console.print(
+                "[yellow]--chat-per-word only applies to the native TUI. "
+                "Run `revdict --chat-per-word` without a query to use it.[/yellow]"
+            )
         return _run_query(
             query, args.n, interactive, sort_mode=args.sort, category=args.category,
             syllables=args.syllables, primary_vowel=args.primary_vowel, rhymes_with=args.rhymes_with,

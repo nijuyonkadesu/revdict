@@ -408,6 +408,53 @@ def test_build_candidate_carries_the_matched_senses_tags_and_phonetics():
     }
 
 
+def test_primary_sense_record_uses_word_index_order_not_metadata_order():
+    """Direct lookup's first sense comes from word_index order, which is not
+    guaranteed to match metadata row order after an index rebuild."""
+    metadata = [
+        {"headword": "girl", "definition": "an informal machine"},
+        {"headword": "girl", "definition": "a female human offspring"},
+    ]
+
+    primary = search_mod.primary_sense_record(
+        metadata[0], metadata, {"girl": [1, 0]}
+    )
+
+    assert primary is metadata[1]
+
+
+def test_build_candidate_shows_primary_definition_and_records_matched_sense():
+    """The reverse match may be an odd informal sense, but the displayed
+    definition must match direct lookup; the matched gloss stays available
+    as an explicit explanation instead of silently replacing the primary one.
+    """
+    matched = {
+        "headword": "girl", "pos": "noun",
+        "definition": "(informal) A machine or vehicle, especially one that the speaker uses often and is fond of.",
+        "examples": [], "source": "wiktionary", "sentiwordnet": None,
+        "emolex": None, "synonyms": None, "tags": ["informal"],
+        "phonetics": {"syllable_count": 1, "primary_vowel": "ER", "rhyme_key": "ER L", "meter": "/", "phonemes": ["G", "ER1", "L"]},
+    }
+    primary = {
+        "headword": "girl", "pos": "noun", "definition": "a female human offspring",
+        "examples": ["the girl next door"], "source": "wordnet", "sentiwordnet": None,
+        "emolex": None, "synonyms": ["female child"], "tags": [],
+    }
+
+    candidate = search_mod.build_candidate(
+        matched, relevance=80, state={"classifier": None}, primary_record=primary
+    )
+
+    assert candidate["definition"] == "a female human offspring"
+    assert candidate["examples"] == ["the girl next door"]
+    assert candidate["synonyms"] == ["female child"]
+    assert candidate["matched_definition"] == matched["definition"]
+    assert candidate["matched_pos"] is None
+    # Sort/filter metadata still describes the sense that actually matched.
+    assert candidate["tags"] == ["informal"]
+    assert candidate["phonetics"] == matched["phonetics"]
+
+
 def test_build_candidate_defaults_tags_to_empty_list_and_phonetics_to_none():
     """A record with no tags/phonetics keys at all (e.g. an older test
     fixture, or a WordNet-sourced row that never had tags to begin with)
@@ -507,6 +554,55 @@ def test_search_still_handles_a_plain_meaning_query_via_the_existing_path(monkey
     search_mod.search("bluebird", top_n=10)
 
     assert calls == ["bluebird"]
+
+
+def test_search_reverse_result_matches_direct_lookup_definition(monkeypatch):
+    """Regression for 'machine' returning girl with an informal Wiktionary
+    gloss while a direct lookup of girl showed its primary WordNet sense.
+    Ranking must still find the informal sense, but the row must display the
+    primary definition plus an explicit matched-sense explanation.
+    """
+    primary = {
+        "headword": "girl", "pos": "noun", "definition": "a female human offspring",
+        "examples": [], "source": "wordnet", "sentiwordnet": None,
+        "emolex": None, "synonyms": None, "tags": [],
+    }
+    informal = {
+        "headword": "girl", "pos": "noun",
+        "definition": "(informal) A machine or vehicle, especially one that the speaker uses often and is fond of.",
+        "examples": [], "source": "wiktionary", "sentiwordnet": None,
+        "emolex": None, "synonyms": None, "tags": ["informal"],
+    }
+    state = {
+        "metadata": [primary, informal],
+        "word_index": {"girl": [0, 1]},
+        "literary_frequency": {},
+        "classifier": None,
+    }
+
+    class FakeEmbedder:
+        def encode_query(self, _query):
+            return np.array([1.0, 0.0], dtype="float32")
+
+    class FakeReranker:
+        def score(self, _query, definitions):
+            return [5.0 if definition == informal["definition"] else 0.0 for definition in definitions]
+
+    state["embedder"] = FakeEmbedder()
+    state["reranker"] = FakeReranker()
+    state["embeddings"] = np.array([[1.0, 0.0], [1.0, 0.0]], dtype="float32")
+    state["embedding_norms"] = np.array([1.0, 1.0])
+    monkeypatch.setattr(search_mod, "_load_state", lambda: state)
+
+    result = search_mod.search("machine", top_n=1)
+
+    assert result["exact_match"] is None
+    assert len(result["candidates"]) == 1
+    candidate = result["candidates"][0]
+    assert candidate["headword"] == "girl"
+    assert candidate["definition"] == primary["definition"]
+    assert candidate["matched_definition"] == informal["definition"]
+    assert candidate["tags"] == ["informal"]
 
 
 def test_search_combined_mode_restricts_candidates_to_the_pattern_match(monkeypatch):

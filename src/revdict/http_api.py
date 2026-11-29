@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from revdict import category, sort
 from revdict.phonetics import ARPABET_VOWELS, is_valid_meter_pattern
+from revdict.picker import matched_sense_text
 from revdict.spelling import SpellingDecision, SpellingResolver
 
 
@@ -87,6 +88,9 @@ class ResultResponse:
     synonyms: tuple[str, ...]
     relevance: int
     emotion: EmotionResponse
+    matched_sense: str | None = None
+    matched_definition: str | None = None
+    matched_pos: str | None = None
 
     @classmethod
     def from_search_item(
@@ -109,6 +113,9 @@ class ResultResponse:
                 display=item.get("emotion_display", label),
                 polarity=item.get("polarity"),
             ),
+            matched_sense=matched_sense_text(item),
+            matched_definition=item.get("matched_definition"),
+            matched_pos=item.get("matched_pos"),
         )
 
 

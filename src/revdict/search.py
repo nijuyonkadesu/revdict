@@ -1,4 +1,5 @@
 import math
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 
 import numpy as np
@@ -460,16 +461,75 @@ def preload_emotions(records: list[dict], state: dict) -> None:
         classify_many([record["definition"] for record in records])
 
 
-def build_candidate(record: dict, relevance: int, state: dict) -> dict:
-    record = dict(record)
-    if record.get("emolex"):
-        record["emolex"] = frozenset(record["emolex"])
-    emotion = tag_emotion(record, classifier_factory=lambda: get_classifier(state))
+def _prepared_candidate_record(record: dict) -> dict:
+    prepared = dict(record)
+    if prepared.get("emolex"):
+        prepared["emolex"] = frozenset(prepared["emolex"])
+    return prepared
+
+
+def primary_sense_record(
+    record: dict,
+    metadata: Sequence[dict],
+    word_index: Mapping[str, Sequence[int]],
+) -> dict:
+    """Return the headword's primary sense, as a direct lookup would show it.
+
+    Reverse search scores individual senses, while direct lookup shows the
+    first sense recorded in ``word_index``. Without normalization the same
+    headword can display two different definitions depending on how it was
+    queried. Falls back to the matched sense for fixtures/indexes without a
+    usable word-index entry.
+    """
+    key = record["headword"].lower()
+    indices = word_index.get(key)
+    if indices is None:
+        indices = next(
+            (rows for word, rows in word_index.items() if word.lower() == key),
+            None,
+        )
+    if indices is not None:
+        for index in indices:
+            try:
+                primary = metadata[int(index)]
+            except (IndexError, TypeError, ValueError):
+                continue
+            if primary["headword"].lower() == key:
+                return primary
+    return record
+
+
+def build_candidate(
+    record: dict,
+    relevance: int,
+    state: dict,
+    *,
+    primary_record: dict | None = None,
+) -> dict:
+    """Build a result row from a matched sense and its primary display sense.
+
+    ``primary_record`` supplies the definition/part of speech shown to the
+    user; ``record`` remains the scored sense and supplies the per-sense
+    tags/phonetics used by filters and sorts.
+    """
+    matched = _prepared_candidate_record(record)
+    primary = _prepared_candidate_record(primary_record or record)
+    emotion = tag_emotion(primary, classifier_factory=lambda: get_classifier(state))
+    matched_definition = (
+        matched["definition"]
+        if primary_record is not None and matched["definition"] != primary["definition"]
+        else None
+    )
+    matched_pos = (
+        matched["pos"]
+        if primary_record is not None and matched["pos"] != primary["pos"]
+        else None
+    )
     return {
-        "headword": record["headword"],
-        "pos": record["pos"],
-        "definition": record["definition"],
-        "examples": record["examples"],
+        "headword": primary["headword"],
+        "pos": primary["pos"],
+        "definition": primary["definition"],
+        "examples": primary["examples"],
         "label": emotion["label"],
         "emotion_labels": emotion["labels"],
         "emotion_display": format_emotion_label(emotion["label"], emotion["labels"]),
@@ -482,10 +542,12 @@ def build_candidate(record: dict, relevance: int, state: dict) -> dict:
         "emotion_evidence": emotion["evidence"],
         "emolex_labels": emotion["emolex_labels"],
         "relevance": relevance,
-        "stress": stress.mark(record["headword"], record["pos"], preserve_color=True),
-        "synonyms": record.get("synonyms"),
-        "tags": record.get("tags") or [],
-        "phonetics": record.get("phonetics"),
+        "stress": stress.mark(primary["headword"], primary["pos"], preserve_color=True),
+        "synonyms": primary.get("synonyms"),
+        "tags": matched.get("tags") or [],
+        "phonetics": matched.get("phonetics"),
+        "matched_definition": matched_definition,
+        "matched_pos": matched_pos,
     }
 
 
@@ -727,13 +789,25 @@ def search(
     relevances = absolute_relevance([score for _, score in deduped])
 
     progress.active("enrich")
-    emotion_records = [metadata[row_index] for row_index, _ in deduped]
+    # Ranking/filtering uses the matched sense, but every displayed candidate
+    # uses the same primary sense a direct lookup of that headword would show.
+    word_index = state.get("word_index") or {}
+    display_records = [
+        primary_sense_record(metadata[row_index], metadata, word_index)
+        for row_index, _ in deduped
+    ]
+    emotion_records = list(display_records)
     if exact_match_raw is not None:
         emotion_records.extend(exact_match_raw["senses"])
     preload_emotions(emotion_records, state)
     candidates = [
-        build_candidate(metadata[row_index], relevance, state)
-        for (row_index, _), relevance in zip(deduped, relevances)
+        build_candidate(
+            metadata[row_index],
+            relevance,
+            state,
+            primary_record=primary,
+        )
+        for (row_index, _), relevance, primary in zip(deduped, relevances, display_records)
     ]
     candidates = sort.apply_sort(candidates, sort_mode, literary_frequency)
 

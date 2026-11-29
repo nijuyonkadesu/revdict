@@ -3,7 +3,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from revdict.paths import QUERY_HISTORY_PATH
 
@@ -27,6 +29,19 @@ class PickerError(RuntimeError):
         super().__init__(f"fzf exited with code {returncode}: {stderr.strip() or '(no stderr)'}")
         self.returncode = returncode
         self.stderr = stderr
+
+
+def matched_sense_text(candidate: Mapping[str, Any]) -> str | None:
+    """Explain why a reverse-search result matched, if it matched a non-primary sense."""
+    definition = candidate.get("matched_definition")
+    pos = candidate.get("matched_pos")
+    if not definition and not pos:
+        return None
+    definition = definition or candidate.get("definition") or ""
+    if pos == candidate.get("pos"):
+        pos = None
+    label = f"Matched sense ({pos}): " if pos else "Matched sense: "
+    return label + definition
 
 
 def format_candidate_line(
@@ -82,8 +97,11 @@ def _render_candidate_preview(candidate: dict) -> str:
         f"{candidate['headword']} ({candidate['pos']})",
         "",
         candidate["definition"],
-        "",
     ]
+    matched = matched_sense_text(candidate)
+    if matched:
+        lines.extend(["", matched])
+    lines.append("")
     if candidate.get("stress"):
         lines.append(f"Stress: {candidate['stress']}")
     lines.append(

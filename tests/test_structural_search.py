@@ -123,7 +123,7 @@ def test_run_structural_builds_full_candidate_records_for_every_match():
             "tags", "phonetics", "emotion_labels", "emotion_source",
             "category_source", "polarity_source", "emotion_confidence",
             "emotion_display", "emotion_status", "emotion_evidence",
-            "emolex_labels",
+            "emolex_labels", "matched_definition", "matched_pos",
         }
 
 

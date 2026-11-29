@@ -182,6 +182,21 @@ def test_render_candidate_preview_omits_synonyms_line_when_absent():
     assert "Synonyms:" not in preview
 
 
+def test_render_candidate_preview_shows_matched_sense_when_present():
+    from revdict.picker import _render_candidate_preview
+
+    candidate = dict(_CANDIDATE_FIXTURE[0])
+    candidate.update({
+        "matched_definition": "an obscure secondary sense",
+        "matched_pos": "verb",
+    })
+
+    preview = _render_candidate_preview(candidate)
+
+    assert "feeling great happiness" in preview
+    assert "Matched sense (verb): an obscure secondary sense" in preview
+
+
 def test_run_picker_returns_none_when_fzf_binary_is_missing(monkeypatch):
     monkeypatch.setattr(picker.shutil, "which", lambda name: None)
 

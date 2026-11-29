@@ -334,6 +334,33 @@ def test_candidate_preview_includes_all_available_search_details():
     assert 'Example: "a joyful noise"' in preview
 
 
+def test_candidate_preview_explains_a_non_primary_reverse_match():
+    candidate = {
+        "headword": "girl",
+        "pos": "noun",
+        "definition": "a female human offspring",
+        "matched_definition": "(informal) A machine or vehicle",
+        "matched_pos": "noun",
+        "examples": [],
+        "synonyms": [],
+        "stress": None,
+        "label": "neutral",
+        "polarity": "neutral",
+        "relevance": 91,
+    }
+
+    preview = format_candidate_preview(candidate)
+    visible_fragments = "".join(
+        text for _, text, *_ in candidate_preview_fragments(candidate, no_color=True)
+    )
+
+    assert "girl (noun)" in preview
+    assert "a female human offspring" in preview
+    assert "Matched sense: (informal) A machine or vehicle" in preview
+    assert "Matched sense: (informal) A machine or vehicle" in visible_fragments
+    assert "Matched sense (noun)" not in preview
+
+
 def test_stress_preview_parses_ansi_instead_of_rendering_escape_characters():
     """Regression for the literal ^[[38;5… text shown by the old TextArea."""
     fragments = candidate_preview_fragments(
@@ -1464,7 +1491,7 @@ def test_gemini_503_surfaces_popup_and_popup_retry_uses_failed_session(monkeypat
 
 
 def test_chat_sessions_restore_per_sense_and_survive_provider_changes():
-    ui = NativeTui(lambda _query, **_kwargs: {"exact_match": None, "candidates": []})
+    ui = NativeTui(lambda _query, **_kwargs: {"exact_match": None, "candidates": []}, chat_per_word=True)
     percale = tui.chat_module.LexicalContext("fabric", "percale", "a fine cotton fabric", "noun")
     reverence = tui.chat_module.LexicalContext("respect", "reverence", "deep respect", "noun")
     try:
@@ -1484,7 +1511,7 @@ def test_chat_sessions_restore_per_sense_and_survive_provider_changes():
 
 
 def test_changing_the_highlighted_result_switches_the_visible_chat_session():
-    ui = NativeTui(lambda _query, **_kwargs: {"exact_match": None, "candidates": []})
+    ui = NativeTui(lambda _query, **_kwargs: {"exact_match": None, "candidates": []}, chat_per_word=True)
     ui._rows = [
         {"headword": "percale", "pos": "noun", "definition": "a fine cotton fabric", "stress": None, "synonyms": [], "examples": [], "label": "neutral", "polarity": "neutral", "relevance": 100},
         {"headword": "reverence", "pos": "noun", "definition": "deep respect", "stress": None, "synonyms": [], "examples": [], "label": "neutral", "polarity": "neutral", "relevance": 100},
@@ -1504,8 +1531,118 @@ def test_changing_the_highlighted_result_switches_the_visible_chat_session():
         ui.close()
 
 
-def test_each_new_sense_gets_its_own_prefilled_chat_draft():
+def test_global_chat_is_shared_across_senses_and_reintroduces_the_new_sense():
     ui = NativeTui(lambda _query, **_kwargs: {"exact_match": None, "candidates": []})
+    percale = tui.chat_module.LexicalContext("fabric", "percale", "a fine cotton fabric", "noun")
+    reverence = tui.chat_module.LexicalContext("respect", "reverence", "deep respect", "noun")
+    try:
+        first_key = ui._activate_chat_session(percale)
+        session = ui._active_chat_session
+        assert ui._bootstrap_pending(session)
+        session.history.append(("user", f"{session.bootstrap}\n\nUser request:\nHi"))
+        session.turns.append(tui.ChatTurn("user", "Hi"))
+
+        second_key = ui._activate_chat_session(reverence)
+
+        assert second_key == first_key
+        assert ui._active_chat_session is session
+        assert [turn.text for turn in ui._active_chat_turns()] == ["Hi"]
+        assert "reverence" in session.bootstrap
+        assert ui._bootstrap_pending(session)
+
+        ui._activate_chat_session(reverence)
+        session.history.append(("user", f"{session.bootstrap}\n\nUser request:\nMore"))
+        assert not ui._bootstrap_pending(session)
+    finally:
+        ui._chat_controller.close()
+
+
+def test_global_chat_refreshes_the_prefilled_draft_for_each_new_sense():
+    ui = NativeTui(lambda _query, **_kwargs: {"exact_match": None, "candidates": []})
+    ui._rows = [
+        {"headword": "percale", "pos": "noun", "definition": "a fine cotton fabric", "stress": None, "synonyms": [], "examples": [], "label": "neutral", "polarity": "neutral", "relevance": 100},
+        {"headword": "reverence", "pos": "noun", "definition": "deep respect", "stress": None, "synonyms": [], "examples": [], "label": "neutral", "polarity": "neutral", "relevance": 100},
+    ]
+    try:
+        ui._toggle_chat()
+        assert "percale" in ui.chat_input.text
+        shared_history = ui._active_chat_session.history
+
+        ui._toggle_chat()
+        ui._selected_index = 1
+        ui._render_selection()
+        ui._toggle_chat()
+
+        assert "reverence" in ui.chat_input.text
+        assert "percale" not in ui.chat_input.text
+        assert ui._active_chat_session.history is shared_history
+
+        ui.chat_input.text = "My own question"
+        ui._render_selection()
+        assert ui.chat_input.text == "My own question"
+    finally:
+        ui.close()
+
+
+@pytest.mark.parametrize("chat_per_word", [False, True])
+def test_query_only_change_does_not_replace_a_custom_chat_draft(chat_per_word):
+    ui = NativeTui(lambda _query, **_kwargs: {"exact_match": None, "candidates": []}, chat_per_word=chat_per_word)
+    row = {"headword": "percale", "pos": "noun", "definition": "a fine cotton fabric", "stress": None, "synonyms": [], "examples": [], "label": "neutral", "polarity": "neutral", "relevance": 100}
+    ui.query.text = "fabric"
+    ui._rows = [row]
+    try:
+        ui._toggle_chat()
+        assert "percale" in ui.chat_input.text
+        ui.chat_input.text = "My own question"
+
+        ui.query.text = "cloth"
+        ui._rows = [row]
+        ui._render_selection()
+
+        assert ui.chat_input.text == "My own question"
+    finally:
+        ui.close()
+
+
+def test_sense_change_is_reintroduced_when_new_bootstrap_is_a_prefix():
+    ui = NativeTui(lambda _query, **_kwargs: {"exact_match": None, "candidates": []})
+    longer = tui.chat_module.LexicalContext("fabric", "percale", "a fine cotton fabric used for sheets", "noun")
+    shorter = tui.chat_module.LexicalContext("fabric", "percale", "a fine cotton fabric", "noun")
+    try:
+        ui._activate_chat_session(longer)
+        session = ui._active_chat_session
+        session.history.append(("user", f"{session.bootstrap}\n\nUser request:\nHi"))
+        assert not ui._bootstrap_pending(session)
+
+        ui._activate_chat_session(shorter)
+        assert ui._bootstrap_pending(session)
+    finally:
+        ui._chat_controller.close()
+
+
+def test_new_chat_message_dismisses_a_stale_error_popup(monkeypatch):
+    ui = NativeTui(lambda _query, **_kwargs: {"exact_match": None, "candidates": []})
+    ui._rows = [{"headword": "percale", "pos": "noun", "definition": "a fine cotton fabric", "stress": None, "synonyms": [], "examples": [], "label": "neutral", "polarity": "neutral", "relevance": 100}]
+    requests = []
+    monkeypatch.setattr(ui._chat_controller, "send", lambda request: requests.append(request) or True)
+    try:
+        ui._toggle_chat()
+        ui._chat_error_message = "Old failure"
+        ui._chat_error_session_key = tui.GLOBAL_CHAT_KEY
+        ui._chat_error_provider = ui._active_chat_provider()
+
+        ui.chat_input.text = "A newer question"
+        ui._send_chat()
+
+        assert ui._chat_error_message is None
+        assert ui._chat_error_session_key is None
+        assert requests[0][3].endswith("A newer question")
+    finally:
+        ui.close()
+
+
+def test_each_new_sense_gets_its_own_prefilled_chat_draft():
+    ui = NativeTui(lambda _query, **_kwargs: {"exact_match": None, "candidates": []}, chat_per_word=True)
     ui._rows = [
         {"headword": "percale", "pos": "noun", "definition": "a fine cotton fabric", "stress": None, "synonyms": [], "examples": [], "label": "neutral", "polarity": "neutral", "relevance": 100},
         {"headword": "reverence", "pos": "noun", "definition": "deep respect", "stress": None, "synonyms": [], "examples": [], "label": "neutral", "polarity": "neutral", "relevance": 100},
@@ -1575,7 +1712,7 @@ def test_run_adapts_the_cli_backend_to_the_native_ui_search_contract(monkeypatch
     received_calls = []
 
     class FakeTui:
-        def __init__(self, execute):
+        def __init__(self, execute, **_options):
             self.execute = execute
 
         def run(self):

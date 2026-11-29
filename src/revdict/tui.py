@@ -33,6 +33,7 @@ from revdict.category import CATEGORIES
 from revdict import chat as chat_module
 from revdict import daemon
 from revdict import onelook
+from revdict.picker import matched_sense_text
 from revdict.phonetics import ARPABET_VOWELS, is_valid_meter_pattern
 from revdict.progress import STAGES
 from revdict.sort import SORT_MODES
@@ -265,6 +266,9 @@ class ChatSessionKey:
         return cls(context.headword, context.part_of_speech, context.definition)
 
 
+GLOBAL_CHAT_KEY = ChatSessionKey("", "", "")
+
+
 @dataclass
 class ChatTurn:
     role: str
@@ -281,6 +285,7 @@ class ChatSession:
     turns: list[ChatTurn] = field(default_factory=list)
     streamed_answer: str = ""
     draft: str = ""
+    draft_sense: ChatSessionKey | None = None
 
 
 class ChatSessionRequestError(RuntimeError):
@@ -342,6 +347,9 @@ def _strip_ansi(value: str) -> str:
 def format_candidate_preview(candidate: dict) -> str:
     """Return a plain-text version for tests, copy paths, and non-ANSI fallbacks."""
     lines = [f"{candidate['headword']} ({candidate['pos']})", "", candidate["definition"]]
+    matched = matched_sense_text(candidate)
+    if matched:
+        lines.extend(["", matched])
     synonyms = candidate.get("synonyms") or []
     if synonyms:
         lines.extend(["", "Synonyms: " + ", ".join(synonyms)])
@@ -408,6 +416,9 @@ def candidate_preview_fragments(candidate: dict, *, no_color: bool | None = None
         ("class:result.pos", f" ({candidate['pos']})"),
         ("", f"\n\n{candidate['definition']}"),
     ]
+    matched = matched_sense_text(candidate)
+    if matched:
+        fragments.append(("", "\n\n" + matched))
     synonyms = candidate.get("synonyms") or []
     if synonyms:
         fragments.append(("", "\n\nSynonyms: " + ", ".join(synonyms)))
@@ -1031,7 +1042,7 @@ class DaemonCompleter(Completer):
 class NativeTui:
     """A colour-neutral prompt-toolkit interface over the daemon-backed API."""
 
-    def __init__(self, search_executor: Callable[..., dict], *, truecolor: bool | None = None) -> None:
+    def __init__(self, search_executor: Callable[..., dict], *, truecolor: bool | None = None, chat_per_word: bool = False) -> None:
         from prompt_toolkit.application import Application
         from prompt_toolkit.filters import Condition
         from prompt_toolkit.key_binding import KeyBindings
@@ -1042,6 +1053,7 @@ class NativeTui:
 
         self.theme = TerminalTheme.from_environment(truecolor_requested=truecolor)
         self._search_executor, self._show_controls, self._show_help, self._show_preview = search_executor, False, False, True
+        self._chat_per_word = chat_per_word
         self._show_chat = False
         self._show_chat_settings = False
         self._chat_visible_before_settings = False
@@ -1511,19 +1523,34 @@ class NativeTui:
         return self._active_chat_session.turns
 
     def _activate_chat_session(self, context: chat_module.LexicalContext) -> ChatSessionKey:
-        key = ChatSessionKey.from_context(context)
+        key = ChatSessionKey.from_context(context) if self._chat_per_word else GLOBAL_CHAT_KEY
+        sense = ChatSessionKey.from_context(context)
         previous_key = self._active_chat_session_key
         if previous_key is not None and previous_key != key:
             self._chat_sessions[previous_key].draft = self.chat_input.text
-        if key not in self._chat_sessions:
-            self._chat_sessions[key] = ChatSession(
-                bootstrap=chat_module.lexical_bootstrap(context),
+        bootstrap = chat_module.lexical_bootstrap(context)
+        session = self._chat_sessions.get(key)
+        if session is None:
+            session = self._chat_sessions[key] = ChatSession(
+                bootstrap=bootstrap,
                 history=[],
                 draft=chat_module.default_writing_prompt(context),
+                draft_sense=sense,
             )
+        session.bootstrap = bootstrap
+        if key == previous_key:
+            # A global session is reused for every sense: refresh the draft only
+            # when the sense changes, not when the query text changes. In
+            # per-word mode each sense already has its own draft.
+            if session.draft_sense != sense:
+                session.draft_sense = sense
+                session.draft = chat_module.default_writing_prompt(context)
+                self.chat_input.text = session.draft
+                self.chat_input.buffer.cursor_position = len(self.chat_input.text)
+            return key
         self._active_chat_session_key = key
         self._render_chat_transcript(follow=True)
-        self.chat_input.text = self._active_chat_session.draft
+        self.chat_input.text = session.draft
         self.chat_input.buffer.cursor_position = len(self.chat_input.text)
         return key
 
@@ -1703,6 +1730,20 @@ class NativeTui:
         self._retry_chat(key=key, provider=provider)
 
     @staticmethod
+    def _bootstrap_pending(session: ChatSession) -> bool:
+        last_bootstrapped = next(
+            (text for role, text in reversed(session.history)
+             if role == "user" and text.startswith(chat_module.LEXICAL_BOOTSTRAP_INTRO)),
+            None,
+        )
+        if last_bootstrapped is None:
+            return True
+        return (
+            last_bootstrapped != session.bootstrap
+            and not last_bootstrapped.startswith(f"{session.bootstrap}\n\nUser request:\n")
+        )
+
+    @staticmethod
     def _history_before_last_exchange(session: ChatSession) -> list[tuple[str, str]]:
         history = list(session.history)
         if history and history[-1][0] == "assistant":
@@ -1773,6 +1814,9 @@ class NativeTui:
             self.status.text = "Chat is still responding; wait before retrying."
             self.application.invalidate()
             return
+        # A new request supersedes any older failure popup; keeping it open
+        # would let its Retry button target a different exchange.
+        self._dismiss_chat_error()
         session.history = [*prior_history, ("user", request_message)]
         session.turns = session.turns[:user_index + 1]
         self._begin_chat_response(key)
@@ -1791,12 +1835,15 @@ class NativeTui:
         else:
             key = self._activate_chat_session(context)
             session = self._active_chat_session
-            request_message = message if session.history else f"{session.bootstrap}\n\nUser request:\n{message}"
+            request_message = f"{session.bootstrap}\n\nUser request:\n{message}" if self._bootstrap_pending(session) else message
             request = (key, self._active_chat_provider(), list(session.history), request_message)
             if not self._chat_controller.send(request):
                 self.status.text = "Write a message before sending it."
                 self.application.invalidate()
                 return
+            # An older error popup must not survive a newer request, or its
+            # Retry button would act on the newest exchange instead.
+            self._dismiss_chat_error()
             session.history.append(("user", request_message))
             self._append_chat_turn("You", message, key, request_text=request_message)
             self._begin_chat_response(key)
@@ -1999,8 +2046,8 @@ class NativeTui:
                 self.status.text = f"Copied link; browser did not open: {headword}"
 
 
-def run(*, truecolor: bool | None = None) -> None:
+def run(*, truecolor: bool | None = None, chat_per_word: bool = False) -> None:
     from revdict.cli import _get_search_result_with_progress
     execute = lambda query, on_progress=lambda _event: None, **kwargs: _get_search_result_with_progress(query, LIVE_TUI_TOP_N, on_progress, **kwargs)
-    ui = NativeTui(execute) if truecolor is None else NativeTui(execute, truecolor=truecolor)
+    ui = NativeTui(execute, chat_per_word=chat_per_word) if truecolor is None else NativeTui(execute, truecolor=truecolor, chat_per_word=chat_per_word)
     ui.run()
