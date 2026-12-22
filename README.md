@@ -202,6 +202,7 @@ they remain visibly interactive even when colours are disabled.
 | `F3`                | Toggle the preview pane                                         |
 | `F4`                | Toggle writing chat; Enter sends while its input has focus      |
 | `F5`                | Open/save the active chat provider’s local settings             |
+| `Ctrl-J`            | In Chat, insert a newline without sending                       |
 | `Ctrl-Z`            | In Chat, undo the latest turn and restore its message           |
 | `Ctrl-Y`            | In Chat, retry the latest response                              |
 | `Ctrl-R`            | Cycle sort order                                                |

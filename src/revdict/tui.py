@@ -307,7 +307,8 @@ ACTIONS = (
     UiAction("F1", "Toggle generated help", "Help"), UiAction("F2", "Open or close filters", "Filters"),
     UiAction("F3", "Toggle preview", "Preview"), UiAction("F4", "Toggle writing chat", "Chat"),
     UiAction("F5", "Open or save chat provider settings", "Setup"),
-    UiAction("Enter (chat)", "Send chat message"), UiAction("Ctrl-R", "Cycle sort order"),
+    UiAction("Enter (chat)", "Send chat message"), UiAction("Ctrl-J (chat)", "Insert a newline"),
+    UiAction("Ctrl-R", "Cycle sort order"),
     UiAction("Ctrl-Z (chat)", "Undo the latest chat turn"),
     UiAction("Ctrl-Y (chat)", "Retry the latest chat response"),
     UiAction("Ctrl-N / Ctrl-P", "Select next / previous result"), UiAction("Enter (query)", "Copy selected headword"),
@@ -1101,7 +1102,7 @@ class NativeTui:
             always_hide_cursor=True,
         )
         self.chat_input = TextArea(prompt="You: ", multiline=True, height=Dimension(min=1, preferred=3, max=6), wrap_lines=True)
-        self.chat_input_label = Label(text="Message · Enter sends", style="class:muted")
+        self.chat_input_label = Label(text="Message · Enter sends · Ctrl-J newline", style="class:muted")
         self.chat_undo_button = FooterButton("Ctrl-Z", "Undo", self._undo_chat)
         self.chat_retry_button = FooterButton("Ctrl-Y", "Retry", self._retry_chat)
         self.chat_actions = VSplit(
@@ -1270,6 +1271,9 @@ class NativeTui:
         def complete_up(event): self._navigate_completion(-1); event.app.invalidate()
         @bindings.add("enter", filter=Condition(lambda: self.application.layout.current_window == self.chat_input.window))
         def send_chat(event): self._send_chat()
+        # Unbound, prompt-toolkit replays Ctrl-J as Enter, which would send the draft.
+        @bindings.add("c-j", filter=Condition(lambda: self.application.layout.current_window == self.chat_input.window))
+        def insert_chat_newline(event): event.current_buffer.newline(copy_margin=False)
         @bindings.add("escape", eager=True)
         def clear_or_exit(event):
             self._clear_or_exit()

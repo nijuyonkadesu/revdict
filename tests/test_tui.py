@@ -1680,6 +1680,31 @@ def test_empty_chat_input_is_not_queued_to_a_provider(monkeypatch):
         ui.close()
 
 
+def test_ctrl_j_inserts_a_chat_newline_while_enter_sends(monkeypatch):
+    """prompt-toolkit replays an unbound Ctrl-J as Enter, which would send the draft."""
+    with create_pipe_input() as input:
+        with create_app_session(input=input, output=DummyOutput()):
+            ui = NativeTui(lambda _query, **_kwargs: {"exact_match": None, "candidates": []})
+            ui._rows = [{"headword": "percale", "pos": "noun", "definition": "a fine cotton fabric", "stress": None, "synonyms": [], "examples": [], "label": "neutral", "polarity": "neutral", "relevance": 100}]
+            sent = []
+            monkeypatch.setattr(ui, "_send_chat", lambda: sent.append(ui.chat_input.text))
+            ui._invoke_function_key("F4")
+            ui.chat_input.text = ""
+            runner = threading.Thread(target=ui.run)
+            runner.start()
+            try:
+                input.send_bytes(b"first\nsecond\r")  # Ctrl-J, then Enter
+                deadline = time.monotonic() + 1
+                while not sent and time.monotonic() < deadline:
+                    time.sleep(0.01)
+
+                assert sent == ["first\nsecond"]
+            finally:
+                input.send_bytes(b"\x03")
+                runner.join(timeout=2)
+                ui.close()
+
+
 def test_results_mouse_wheel_moves_selection_and_updates_the_preview():
     ui = NativeTui(lambda _query, **_kwargs: {"exact_match": None, "candidates": []})
     ui._rows = [
