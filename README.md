@@ -205,12 +205,20 @@ they remain visibly interactive even when colours are disabled.
 | `Ctrl-J`            | In Chat, insert a newline without sending                       |
 | `Ctrl-Z`            | In Chat, undo the latest turn and restore its message           |
 | `Ctrl-Y`            | In Chat, retry the latest response                              |
+| `Ctrl-S`            | Switch suggestions between spelling and sound                   |
 | `Ctrl-R`            | Cycle sort order                                                |
 | `Ctrl-N` / `Ctrl-P` | Select next/previous result                                     |
 | `Enter`             | Copy the selected headword                                      |
 | `Ctrl-O`            | Copy and open the selected result's OneLook link                |
 | `Esc`               | Clear the query; press again on an empty query to quit          |
 | `Ctrl-C`            | Quit immediately                                                |
+
+When you only know how a word sounds, spell it by ear and press `Ctrl-S` (or
+click the button beside the query): `rondayvoo` offers *rendezvous* and
+`sikology` offers *psychology*. The prompt reads `sound>` while sound
+suggestions are active; picking one, clearing the query, or pressing `Ctrl-S`
+again returns to the normal suggestions, which are unaffected. Phrases and
+words without a stored pronunciation cannot be found this way.
 
 The preview ends with a terminal-native OneLook link for the selected result.
 Hold Ctrl and click the URL to open that result in your browser.

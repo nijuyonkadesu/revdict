@@ -303,11 +303,15 @@ class ChatSessionRequestError(RuntimeError):
         super().__init__(str(error))
 
 
+# Below this width the query needs the room; Ctrl-S itself still works.
+SOUND_BUTTON_MIN_COLUMNS = 60
+
 ACTIONS = (
     UiAction("F1", "Toggle generated help", "Help"), UiAction("F2", "Open or close filters", "Filters"),
     UiAction("F3", "Toggle preview", "Preview"), UiAction("F4", "Toggle writing chat", "Chat"),
     UiAction("F5", "Open or save chat provider settings", "Setup"),
     UiAction("Enter (chat)", "Send chat message"), UiAction("Ctrl-J (chat)", "Insert a newline"),
+    UiAction("Ctrl-S (query)", "Switch suggestions between spelling and sound"),
     UiAction("Ctrl-R", "Cycle sort order"),
     UiAction("Ctrl-Z (chat)", "Undo the latest chat turn"),
     UiAction("Ctrl-Y (chat)", "Retry the latest chat response"),
@@ -1085,7 +1089,9 @@ class NativeTui:
         self._chat_pending_chunks: list[tuple[ChatSessionKey, str]] = []
         self._chat_chunk_flush_scheduled = False
         self._accepting = False
-        self.query = TextArea(prompt="> ", multiline=False, height=1, style="class:query", focus_on_click=True, complete_while_typing=False, completer=ThreadedCompleter(DaemonCompleter(daemon.send_autocomplete)))
+        self._sound_mode = False
+        self._sound_miss: str | None = None
+        self.query = TextArea(prompt=lambda: "sound> " if self._sound_mode else "> ", multiline=False, height=1, style="class:query", focus_on_click=True, complete_while_typing=False, completer=ThreadedCompleter(DaemonCompleter(self._fetch_suggestions)))
         self.sort_field = TrackingRadioList(SORT_CHOICES, default=None, select_on_focus=True, on_change=self._schedule_search)
         self.category_field = TrackingRadioList(CATEGORY_CHOICES, default=None, select_on_focus=True, on_change=self._schedule_search)
         self.syllables_field = TextArea(prompt="Syllables: ", multiline=False, height=1)
@@ -1207,7 +1213,28 @@ class NativeTui:
             "Writing assistant",
             height=Dimension(weight=1),
         )
-        self.query_section = HairlineSection(self.query, "revdict")
+        sound_mode = Condition(lambda: self._sound_mode)
+        self.sound_button = FooterButton("Ctrl-S", "Sounds like", self._toggle_sound_mode)
+        self.spelling_button = FooterButton("Ctrl-S", "Spelling", self._toggle_sound_mode)
+        query_row = VSplit(
+            [
+                self.query,
+                ConditionalContainer(
+                    Label("no sound match", style="class:muted", dont_extend_width=True),
+                    Condition(self._current_word_has_no_sound_match),
+                ),
+                ConditionalContainer(
+                    VSplit([
+                        ConditionalContainer(self.sound_button, ~sound_mode),
+                        ConditionalContainer(self.spelling_button, sound_mode),
+                    ]),
+                    Condition(lambda: get_app().output.get_size().columns >= SOUND_BUTTON_MIN_COLUMNS),
+                ),
+            ],
+            padding=1,
+            height=1,
+        )
+        self.query_section = HairlineSection(query_row, "revdict")
         self.help_control = MarkdownControl()
         self.help_control.markdown = build_help_text()
         self.help = MouseScrollableWindow(
@@ -1259,6 +1286,8 @@ class NativeTui:
         def previous_result(event): self._move_selection(-1); event.app.invalidate()
         @bindings.add("enter", filter=Condition(lambda: self.application.layout.current_window == self.query.window))
         def accept_or_copy(event): self._accept_or_copy(); event.app.invalidate()
+        @bindings.add("c-s", filter=Condition(lambda: self.application.layout.current_window == self.query.window))
+        def toggle_sound_mode(event): self._toggle_sound_mode()
         @bindings.add("c-o", filter=Condition(lambda: self.application.layout.current_window == self.query.window))
         def copy_selected_link(event): self._copy_selected_link(); event.app.invalidate()
         @bindings.add("tab", filter=Condition(lambda: self.application.layout.current_window == self.query.window and self.query.control.buffer.complete_state is not None))
@@ -1415,9 +1444,36 @@ class NativeTui:
             except ValueError as error: raise ValidationError("Syllables must be a whole number.") from error
         return SearchControls(sort_mode=self.sort_field.current_value, category=self.category_field.current_value, syllables=syllables, primary_vowel=self.vowel_field.text.strip().upper() or None, rhymes_with=self.rhymes_field.text.strip() or None, sounds_like=self.sounds_field.text.strip() or None, meter=self.meter_field.text.strip() or None)
 
+    def _fetch_suggestions(self, word: str, limit: int) -> list[str]:
+        """Fetch the dropdown for the active mode; runs on the completer's thread."""
+        while True:
+            sound_mode = self._sound_mode
+            suggestions = (daemon.send_sounds_like if sound_mode else daemon.send_autocomplete)(word, limit)
+            # prompt-toolkit ignores a completion request made while another is
+            # running, so a mode switched mid-lookup has to be honoured here.
+            if sound_mode == self._sound_mode:
+                break
+        self._sound_miss = word if sound_mode and not suggestions else None
+        self.application.invalidate()
+        return suggestions
+
+    def _current_word_has_no_sound_match(self) -> bool:
+        return self._sound_mode and self._sound_miss is not None and self.query.text.split()[-1:] == [self._sound_miss]
+
+    def _toggle_sound_mode(self) -> None:
+        self._sound_mode = not self._sound_mode
+        self.application.layout.focus(self.query)
+        buf = self.query.control.buffer
+        lookup_running = buf.complete_state is not None and not buf.complete_state.completions
+        if buf.text and not lookup_running:
+            buf.complete_state = None
+            buf.start_completion()
+        self.application.invalidate()
+
     def _schedule_search(self) -> None:
         query = self.query.text.strip()
         if not query:
+            self._sound_mode = False
             self._controller.clear(); self._rows = []; self._selected_index = 0; self.preview_control.fragments = []
             self._hide_progress(); self.status.text = ""; self.application.invalidate(); return
         self._rows = []; self._selected_index = 0; self._render_selection()
@@ -2027,6 +2083,7 @@ class NativeTui:
             buf.cursor_position = len(buf.text)
             buf.complete_state = None
             self._accepting = False
+            self._sound_mode = False
         else:
             self._copy_selected()
 

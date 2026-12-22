@@ -412,13 +412,21 @@ def supports_progress(timeout: float = 1.0) -> bool | None:
 
 
 def send_autocomplete(prefix: str, limit: int = 20, timeout: float = 1.0) -> list[str]:
+    return _request_suggestions({"op": "autocomplete", "prefix": prefix, "limit": limit}, timeout)
+
+
+def send_sounds_like(word: str, limit: int = 20, timeout: float = 1.0) -> list[str]:
+    return _request_suggestions({"op": "sounds_like", "word": word, "limit": limit}, timeout)
+
+
+def _request_suggestions(request: dict, timeout: float) -> list[str]:
     if not DAEMON_SOCKET_PATH.exists():
         return []
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(timeout)
             sock.connect(str(DAEMON_SOCKET_PATH))
-            sock.sendall(json.dumps({"op": "autocomplete", "prefix": prefix, "limit": limit}).encode("utf-8"))
+            sock.sendall(json.dumps(request).encode("utf-8"))
             sock.shutdown(socket.SHUT_WR)
             chunks = []
             while True:
@@ -660,6 +668,7 @@ class _UnixRequestRouter:
         autocomplete_by_length: dict[int, list[str]],
         autocomplete_frequency,
         autocomplete_frequencies: Sequence[float] | None,
+        sound_matcher=None,
     ) -> None:
         self._search_fn = search_fn
         self._search_lock = search_lock
@@ -667,6 +676,7 @@ class _UnixRequestRouter:
         self._autocomplete_by_length = autocomplete_by_length
         self._autocomplete_frequency = autocomplete_frequency
         self._autocomplete_frequencies = autocomplete_frequencies
+        self._sound_matcher = sound_matcher
         self._search_executor = ThreadPoolExecutor(
             max_workers=1,
             thread_name_prefix="revdict-unix-search",
@@ -687,11 +697,20 @@ class _UnixRequestRouter:
                 return
             request = json.loads(request_text)
             operation = request.get("op")
-            if operation in {"capabilities", "autocomplete"}:
+            if operation in {"capabilities", "autocomplete", "sounds_like"}:
                 with conn:
                     if operation == "capabilities":
                         conn.sendall(
                             json.dumps({"protocols": [PROGRESS_PROTOCOL]}).encode("utf-8")
+                        )
+                    elif operation == "sounds_like":
+                        suggestions = (
+                            self._sound_matcher.match(request.get("word", ""), request.get("limit", 20))
+                            if self._sound_matcher is not None
+                            else []
+                        )
+                        conn.sendall(
+                            json.dumps({"suggestions": suggestions}).encode("utf-8")
                         )
                     else:
                         prefix = request.get("prefix", "").lower()
@@ -799,6 +818,15 @@ def run_server() -> None:
             and len(_autocomplete_frequencies) != len(_autocomplete_words)
         ):
             raise RuntimeError("Autocomplete frequencies are not aligned with headwords")
+        sound_matcher = None
+        if search_state.get("facets") is not None:
+            from revdict.sound_match import SoundMatcher
+
+            sound_matcher = SoundMatcher.from_index(
+                word_index, search_state["facets"], _autocomplete_words
+            )
+            # Load the spelling-to-sound model before any other thread can use it.
+            sound_matcher.match("rondayvoo")
         search_lock = threading.Lock()
 
         http_host, http_port = http_api.http_bind_from_env()
@@ -843,6 +871,7 @@ def run_server() -> None:
             _autocomplete_by_length,
             _autocomplete_frequency,
             _autocomplete_frequencies,
+            sound_matcher,
         )
         http_thread = threading.Thread(
             target=http_server.serve_forever,
