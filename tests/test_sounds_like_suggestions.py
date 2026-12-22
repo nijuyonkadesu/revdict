@@ -120,11 +120,11 @@ def test_ctrl_s_swaps_the_dropdown_and_back_without_changing_the_query(monkeypat
     with _running_ui(monkeypatch) as (ui, keys):
         keys.send_bytes(b"rondayvoo")
         assert _eventually(lambda: _dropdown(ui) == ["rondavel"])
-        assert _eventually(lambda: "> rondayvoo" in _query_line(ui) and "[Ctrl-S] Sounds like" in _query_line(ui))
+        assert _eventually(lambda: "> rondayvoo" in _query_line(ui) and "[Ctrl-S] Sound Match" in _query_line(ui))
 
         keys.send_bytes(CTRL_S)
         assert _eventually(lambda: _dropdown(ui) == ["rendezvous", "randyvoo"])
-        assert _eventually(lambda: "sound> rondayvoo" in _query_line(ui) and "[Ctrl-S] Spelling" in _query_line(ui))
+        assert _eventually(lambda: "sound> rondayvoo" in _query_line(ui) and "[Ctrl-S] Spell Match" in _query_line(ui))
 
         keys.send_bytes(CTRL_S)
         assert _eventually(lambda: _dropdown(ui) == ["rondavel"])
@@ -173,7 +173,7 @@ def test_picking_a_sound_suggestion_returns_to_spelling(monkeypatch):
         assert _eventually(lambda: ui.query.text == "rondayvoo" and _dropdown(ui))
         keys.send_bytes(b"\r")
         assert _eventually(lambda: ui.query.text == "rendezvous")
-        assert _eventually(lambda: "[Ctrl-S] Sounds like" in _query_line(ui))
+        assert _eventually(lambda: "[Ctrl-S] Sound Match" in _query_line(ui))
 
 
 def test_clearing_the_query_returns_to_spelling(monkeypatch):
@@ -181,7 +181,7 @@ def test_clearing_the_query_returns_to_spelling(monkeypatch):
         keys.send_bytes(CTRL_S + b"ro")
         assert _eventually(lambda: "sound> ro" in _query_line(ui))
         keys.send_bytes(b"\x7f\x7f")
-        assert _eventually(lambda: ui.query.text == "" and "[Ctrl-S] Sounds like" in _query_line(ui))
+        assert _eventually(lambda: ui.query.text == "" and "[Ctrl-S] Sound Match" in _query_line(ui))
 
 
 def test_query_line_says_when_nothing_sounds_similar(monkeypatch):

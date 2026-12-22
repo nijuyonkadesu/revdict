@@ -1214,8 +1214,8 @@ class NativeTui:
             height=Dimension(weight=1),
         )
         sound_mode = Condition(lambda: self._sound_mode)
-        self.sound_button = FooterButton("Ctrl-S", "Sounds like", self._toggle_sound_mode)
-        self.spelling_button = FooterButton("Ctrl-S", "Spelling", self._toggle_sound_mode)
+        self.sound_button = FooterButton("Ctrl-S", "Sound Match", self._toggle_sound_mode)
+        self.spelling_button = FooterButton("Ctrl-S", "Spell Match", self._toggle_sound_mode)
         query_row = VSplit(
             [
                 self.query,
